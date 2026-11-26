@@ -403,6 +403,53 @@ export async function deleteClient(clientId) {
 
 // ═══ VEHICLES ═══
 
+let _cachedVehicles = null;
+let _cachedVehiclesTimestamp = 0;
+const VEHICLES_CACHE_TTL = 90 * 1000;
+
+export function invalidateVehiclesCache() {
+  _cachedVehicles = null;
+  _cachedVehiclesTimestamp = 0;
+}
+
+export async function searchVehicles(searchTerm = '', limitCount = 25) {
+  const s = String(searchTerm || '').trim().toLowerCase();
+  const sNorm = s.replace(/[^a-z0-9]/g, '');
+  if (!s) return [];
+
+  const now = Date.now();
+  if (!_cachedVehicles || (now - _cachedVehiclesTimestamp > VEHICLES_CACHE_TTL)) {
+    const snap = await getDocs(col('vehicles'));
+    _cachedVehicles = snapToList(snap).map(formatDoc);
+    _cachedVehiclesTimestamp = now;
+  }
+
+  const matched = _cachedVehicles.filter(v => {
+    const plateRaw = (v.plate || '').toLowerCase();
+    const plateNorm = (v.plateNormalized || plateRaw).replace(/[^a-z0-9]/g, '');
+    const makeModel = `${v.make || ''} ${v.model || ''}`.toLowerCase();
+    const clientName = (v.clientName || v.client_name || '').toLowerCase();
+    return (
+      (sNorm && plateNorm.includes(sNorm)) ||
+      plateRaw.includes(s) ||
+      makeModel.includes(s) ||
+      clientName.includes(s)
+    );
+  });
+
+  // Priorizar correspondência exata ou prefixo de placa no topo
+  matched.sort((a, b) => {
+    const pa = (a.plateNormalized || a.plate || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+    const pb = (b.plateNormalized || b.plate || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+    const aStarts = sNorm && pa.startsWith(sNorm) ? 0 : 1;
+    const bStarts = sNorm && pb.startsWith(sNorm) ? 0 : 1;
+    if (aStarts !== bStarts) return aStarts - bStarts;
+    return pa.localeCompare(pb);
+  });
+
+  return matched.slice(0, limitCount);
+}
+
 export async function getVehiclesByClient(clientId) {
   const snap = await getDocs(query(col('vehicles'), where('clientId', '==', clientId)));
   const vehicles = snapToList(snap).map(formatDoc);
@@ -416,6 +463,7 @@ export async function getVehicle(vehicleId) {
 }
 
 export async function createVehicle(data) {
+  invalidateVehiclesCache();
   if (!data.client_id && !data.clientId) throw new Error('Cliente é obrigatório');
   if (!data.make) throw new Error('Marca é obrigatória');
   if (!data.model) throw new Error('Modelo é obrigatório');
@@ -446,6 +494,7 @@ export async function createVehicle(data) {
 }
 
 export async function updateVehicle(vehicleId, data) {
+  invalidateVehiclesCache();
   const ref = docRef(`vehicles/${vehicleId}`);
   const snap = await getDoc(ref);
   if (!snap.exists()) throw new Error('Veículo não encontrado');
@@ -465,6 +514,7 @@ export async function updateVehicle(vehicleId, data) {
 }
 
 export async function deleteVehicle(vehicleId) {
+  invalidateVehiclesCache();
   const [legacySnap, currentSnap] = await Promise.all([
     getDocs(query(col('serviceOrders'), where('vehicleId', '==', vehicleId), limit(1))),
     getDocs(query(col('serviceOrders'), where('vehicle_id', '==', vehicleId), limit(1))),
@@ -1141,6 +1191,52 @@ export async function updateServiceOrder(orderId, data, userId, userName) {
     if (uSnap.exists()) assignedToName = uSnap.data().name || '';
   }
 
+  // Substituir itens e recalcular totais da OS se fornecidos
+  let recalculatedTotals = {};
+  if (Array.isArray(data.items)) {
+    const validItems = data.items
+      .filter(i => i.description && Number(i.unit_price ?? i.unitPrice) > 0)
+      .map(i => {
+        const qty = Number(i.quantity) || 1;
+        const unitPrice = Number(i.unit_price ?? i.unitPrice) || 0;
+        return {
+          description: i.description,
+          type: i.type || 'servico',
+          quantity: qty,
+          unit_price: unitPrice,
+          total: qty * unitPrice,
+          status: i.status || 'pendente',
+        };
+      });
+
+    const oldItems = await getDocs(collection(db, 'companies', COMPANY_ID, 'serviceOrders', orderId, 'items'));
+    const batch = writeBatch(db);
+    oldItems.docs.forEach(d => batch.delete(d.ref));
+    for (const item of validItems) {
+      const itemRef = doc(collection(db, 'companies', COMPANY_ID, 'serviceOrders', orderId, 'items'));
+      batch.set(itemRef, item);
+    }
+    await batch.commit();
+
+    const newTotal = validItems.reduce((sum, i) => sum + i.total, 0);
+    const newServiceTotal = validItems.filter(i => i.type !== 'peca').reduce((sum, i) => sum + i.total, 0);
+    const newPartsTotal = validItems.filter(i => i.type === 'peca').reduce((sum, i) => sum + i.total, 0);
+    recalculatedTotals = {
+      total: newTotal,
+      service_total: newServiceTotal,
+      parts_total: newPartsTotal,
+    };
+  }
+
+  const nextPaymentMethod = data.payment_method !== undefined ? data.payment_method : e.payment_method;
+  const nextPaymentInstallments =
+    data.payment_installments !== undefined
+      ? (nextPaymentMethod === 'credito' ? Math.max(1, Number(data.payment_installments) || 1) : 1)
+      : e.payment_installments;
+  const nextPaymentLabel = nextPaymentMethod
+    ? formatPaymentLabel(nextPaymentMethod, nextPaymentInstallments || 1)
+    : '';
+
   await updateDoc(ref, clean({
     assigned_to: assignedTo,
     assigned_to_name: assignedToName,
@@ -1151,32 +1247,12 @@ export async function updateServiceOrder(orderId, data, userId, userName) {
     km_exit: data.km_exit ?? data.kmExit ?? e.km_exit ?? e.kmExit,
     estimated_completion: data.estimated_completion ?? data.estimatedCompletion ?? e.estimated_completion ?? e.estimatedCompletion,
     priority: data.priority ?? e.priority,
-    payment_method: data.payment_method ?? e.payment_method,
-    payment_installments: data.payment_installments !== undefined ? Number(data.payment_installments) || 1 : e.payment_installments,
-    payment_label: data.payment_method
-      ? formatPaymentLabel(data.payment_method, data.payment_installments || e.payment_installments || 1)
-      : e.payment_label,
+    payment_method: nextPaymentMethod,
+    payment_installments: nextPaymentInstallments,
+    payment_label: nextPaymentLabel,
+    ...recalculatedTotals,
     updated_at: serverTimestamp(),
   }));
-
-  // Substituir itens se fornecidos
-  if (data.items && data.items.length) {
-    const oldItems = await getDocs(collection(db, 'companies', COMPANY_ID, 'serviceOrders', orderId, 'items'));
-    const batch = writeBatch(db);
-    oldItems.docs.forEach(d => batch.delete(d.ref));
-    for (const i of data.items) {
-      const itemRef = doc(collection(db, 'companies', COMPANY_ID, 'serviceOrders', orderId, 'items'));
-      batch.set(itemRef, {
-        description: i.description,
-        type: i.type || 'servico',
-        quantity: Number(i.quantity) || 1,
-        unit_price: Number(i.unit_price ?? i.unitPrice) || 0,
-        total: (Number(i.quantity) || 1) * (Number(i.unit_price ?? i.unitPrice) || 0),
-        status: i.status || 'pendente',
-      });
-    }
-    await batch.commit();
-  }
 
   // Log
   await addDoc(collection(db, 'companies', COMPANY_ID, 'serviceOrders', orderId, 'logs'), {
@@ -1892,9 +1968,10 @@ export async function prewarmOfflineCache() {
       .catch(() => {});
     rawGetDoc(doc(db, 'companies', COMPANY_ID)).catch(() => {});
 
-    // 2. Pré-carregar clientes, orçamentos e OS recentes para o IndexedDB local
+    // 2. Pré-carregar clientes, veículos, orçamentos e OS recentes para o IndexedDB local
     setTimeout(() => {
       getClients({ limitCount: 50 }).catch(() => {});
+      rawGetDocs(col('vehicles')).catch(() => {});
       rawGetDocs(query(col('budgets'), limit(80))).catch(() => {});
       rawGetDocs(query(col('serviceOrders'), limit(150))).catch(() => {});
     }, 1200);

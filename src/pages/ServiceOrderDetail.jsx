@@ -4,6 +4,8 @@ import { useAuth } from '../contexts/AuthContext';
 import Icon from '../components/Icon';
 import WhatsappLink from '../components/WhatsappLink';
 import WhatsappReceiptModal from '../components/WhatsappReceiptModal';
+import CatalogItemsEditor from '../components/CatalogItemsEditor';
+import { getWarrantyStatus } from '../lib/warranty';
 import { compressPhoto, compressBase64Photo } from '../lib/photoCompression';
 import * as firestoreApi from '../lib/firestore';
 import * as storage from '../lib/storage';
@@ -50,6 +52,8 @@ export default function ServiceOrderDetail() {
   const [whatsappModalTitle, setWhatsappModalTitle] = useState('');
   const [pendingStatusTransition, setPendingStatusTransition] = useState(null);
   const [editForm, setEditForm] = useState({});
+  const [editItems, setEditItems] = useState([]);
+  const [savingEdit, setSavingEdit] = useState(false);
   const [users, setUsers] = useState([]);
   const [photos, setPhotos] = useState([]);
   const [photoDataUrls, setPhotoDataUrls] = useState({});
@@ -176,6 +180,7 @@ export default function ServiceOrderDetail() {
   };
 
   const openEdit = () => {
+    const existingMethod = String(order.payment_method || '').toLowerCase();
     setEditForm({
       assigned_to: order.assigned_to || '',
       assigned_to_name: order.assigned_to_name || order.assignedToName || '',
@@ -184,17 +189,52 @@ export default function ServiceOrderDetail() {
       parts_used: order.parts_used || '',
       notes: order.notes || '',
       km_exit: order.km_exit || '',
-      priority: order.priority || 'normal'
+      priority: order.priority || 'normal',
+      payment_method: ['pix', 'debito', 'credito', 'dinheiro'].includes(existingMethod) ? existingMethod : '',
+      payment_installments: Number(order.payment_installments) || 1,
     });
+    setEditItems(
+      order.items?.length
+        ? order.items.map(i => ({
+            description: i.description || '',
+            type: i.type || 'servico',
+            quantity: Number(i.quantity) || 1,
+            unit_price: Number(i.unit_price) || '',
+            status: i.status || 'pendente',
+          }))
+        : [{ description: '', type: 'servico', quantity: 1, unit_price: '' }]
+    );
     setShowEditModal(true);
   };
 
   const saveEdit = async () => {
+    if (savingEdit) return;
+    setSavingEdit(true);
     try {
-      await api(`/service-orders/${id}`, { method: 'PUT', body: JSON.stringify(editForm) });
+      const validItems = editItems
+        .filter(i => i.description && Number(i.unit_price) > 0)
+        .map(i => ({
+          description: i.description,
+          type: i.type || 'servico',
+          quantity: Number(i.quantity) || 1,
+          unit_price: Number(i.unit_price) || 0,
+          status: i.status || 'pendente',
+        }));
+
+      await api(`/service-orders/${id}`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          ...editForm,
+          items: validItems,
+        }),
+      });
       setShowEditModal(false);
       loadOrder(true, `OS ${order.code} Atualizada!`);
-    } catch (err) { alert(err.message); }
+    } catch (err) {
+      alert(err.message);
+    } finally {
+      setSavingEdit(false);
+    }
   };
 
   // ── Photo functions ──
@@ -338,6 +378,8 @@ export default function ServiceOrderDetail() {
 
   const nextStatuses = statusFlow[order.status] || [];
   const itemsTotal = order.items?.reduce((sum, i) => sum + i.total, 0) || 0;
+  const warrantyInfo = getWarrantyStatus(order);
+  const editItemsTotal = editItems.reduce((sum, i) => sum + ((Number(i.quantity) || 0) * (Number(i.unit_price) || 0)), 0);
 
   return (
     <div>
@@ -409,7 +451,39 @@ export default function ServiceOrderDetail() {
                   {order.payment_label || firestoreApi.formatPaymentLabel(order.payment_method, order.payment_installments) || 'Não informado'}
                 </span>
               </div>
-              <div className="info-row"><span className="info-label">Garantia:</span><span className="info-value" style={{ color: 'var(--primary)', fontWeight: 700, fontSize: 15 }}>🛡️ 6 MESES DE GARANTIA em serviços e peças</span></div>
+              <div className="info-row">
+                <span className="info-label">Garantia:</span>
+                <span className="info-value">
+                  {warrantyInfo ? (
+                    <span
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 8,
+                        flexWrap: 'wrap',
+                        padding: '4px 10px',
+                        borderRadius: 6,
+                        fontWeight: 700,
+                        fontSize: 13.5,
+                        background: warrantyInfo.badgeBg,
+                        color: warrantyInfo.badgeColor,
+                        border: `1px solid ${warrantyInfo.badgeBorder}`,
+                      }}
+                    >
+                      <span>{warrantyInfo.label}</span>
+                      {warrantyInfo.detail && (
+                        <span style={{ fontWeight: 500, fontSize: 12, opacity: 0.9 }}>
+                          • {warrantyInfo.detail}
+                        </span>
+                      )}
+                    </span>
+                  ) : (
+                    <span style={{ color: 'var(--primary)', fontWeight: 700, fontSize: 15 }}>
+                      🛡️ 6 MESES DE GARANTIA em serviços e peças
+                    </span>
+                  )}
+                </span>
+              </div>
               <div className="info-row"><span className="info-label">KM Entrada:</span><span className="info-value">{order.km_entry || '-'}</span></div>
               {order.km_exit && <div className="info-row"><span className="info-label">KM Saída:</span><span className="info-value">{order.km_exit}</span></div>}
               {order.budget_code && <div className="info-row"><span className="info-label">Orçamento:</span><span className="info-value"><Link to={`/orcamentos/${order.budget_id}`}>{order.budget_code}</Link></span></div>}
@@ -599,22 +673,68 @@ export default function ServiceOrderDetail() {
 
       {/* Edit Modal */}
       {showEditModal && (
-        <div className="modal-overlay" onClick={() => setShowEditModal(false)}>
-          <div className="modal" onClick={e => e.stopPropagation()}>
+        <div className="modal-overlay" onClick={() => !savingEdit && setShowEditModal(false)}>
+          <div className="modal" onClick={e => e.stopPropagation()} style={{ maxWidth: 820 }}>
             <h3>Editar OS {order.code}</h3>
-            <div className="form-group">
-              <label>Prioridade</label>
-              <select value={editForm.priority} onChange={e => setEditForm({...editForm, priority: e.target.value})}>
-                <option value="normal">Normal</option><option value="alta">Alta</option><option value="urgente">Urgente</option>
-              </select>
+
+            {/* Itens Financeiros (Peças e Serviços com Recálculo de Total) */}
+            <CatalogItemsEditor items={editItems} setItems={setEditItems} title="Serviços e Peças (Itens da OS)" />
+            <div style={{ textAlign: 'right', margin: '10px 0 16px', fontSize: 15 }}>
+              <span style={{ color: 'var(--text-secondary)' }}>Total atualizado da OS: </span>
+              <strong style={{ color: 'var(--primary)', fontSize: 17 }}>{formatCurrency(editItemsTotal)}</strong>
             </div>
+
+            <div className="form-grid">
+              <div className="form-group">
+                <label>Prioridade</label>
+                <select value={editForm.priority} onChange={e => setEditForm({...editForm, priority: e.target.value})}>
+                  <option value="normal">Normal</option><option value="alta">Alta</option><option value="urgente">Urgente</option>
+                </select>
+              </div>
+              <div className="form-group">
+                <label>Forma de Pagamento</label>
+                <select
+                  value={editForm.payment_method || ''}
+                  onChange={e => setEditForm({ ...editForm, payment_method: e.target.value })}
+                >
+                  <option value="">Não informado</option>
+                  <option value="pix">⚡ PIX</option>
+                  <option value="debito">💳 Cartão de Débito</option>
+                  <option value="credito">💳 Cartão de Crédito</option>
+                  <option value="dinheiro">💵 Dinheiro</option>
+                </select>
+              </div>
+              {editForm.payment_method === 'credito' && (
+                <div className="form-group">
+                  <label>Parcelas no Crédito</label>
+                  <select
+                    value={editForm.payment_installments || 1}
+                    onChange={e => setEditForm({ ...editForm, payment_installments: Number(e.target.value) })}
+                  >
+                    {Array.from({ length: 12 }, (_, idx) => {
+                      const n = idx + 1;
+                      return (
+                        <option key={n} value={n}>
+                          {n === 1 ? '1x (À Vista)' : `Parcelado em ${n}x`}
+                        </option>
+                      );
+                    })}
+                  </select>
+                </div>
+              )}
+              <div className="form-group">
+                <label>KM Saída</label>
+                <input value={editForm.km_exit} onChange={e => setEditForm({...editForm, km_exit: e.target.value})} />
+              </div>
+            </div>
+
             <div className="form-group">
               <label>Diagnóstico</label>
               <textarea value={editForm.diagnosis} onChange={e => setEditForm({...editForm, diagnosis: e.target.value})} />
             </div>
             <div className="form-group">
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6, gap: 8, flexWrap: 'wrap' }}>
-                <label style={{ margin: 0 }}>Serviços Realizados</label>
+                <label style={{ margin: 0 }}>Serviços Realizados (Texto Técnico)</label>
                 <select
                   value=""
                   onChange={e => {
@@ -642,7 +762,7 @@ export default function ServiceOrderDetail() {
             </div>
             <div className="form-group">
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6, gap: 8, flexWrap: 'wrap' }}>
-                <label style={{ margin: 0 }}>Peças Utilizadas</label>
+                <label style={{ margin: 0 }}>Peças Utilizadas (Texto Técnico)</label>
                 <select
                   value=""
                   onChange={e => {
@@ -669,10 +789,6 @@ export default function ServiceOrderDetail() {
               <textarea value={editForm.parts_used} onChange={e => setEditForm({...editForm, parts_used: e.target.value})} placeholder="Liste as peças utilizadas ou selecione acima..." />
             </div>
             <div className="form-group">
-              <label>KM Saída</label>
-              <input value={editForm.km_exit} onChange={e => setEditForm({...editForm, km_exit: e.target.value})} />
-            </div>
-            <div className="form-group">
               <label>Observações</label>
               <textarea value={editForm.notes} onChange={e => setEditForm({...editForm, notes: e.target.value})} />
             </div>
@@ -681,13 +797,15 @@ export default function ServiceOrderDetail() {
                 type="button"
                 className="btn btn-danger"
                 onClick={handleDeleteOrder}
-                disabled={deletingOrder}
+                disabled={deletingOrder || savingEdit}
               >
                 {deletingOrder ? 'Excluindo...' : 'Excluir OS'}
               </button>
               <div style={{ display: 'flex', gap: 10 }}>
-                <button className="btn btn-outline" onClick={() => setShowEditModal(false)}>Cancelar</button>
-                <button className="btn btn-primary" onClick={saveEdit}>Salvar</button>
+                <button className="btn btn-outline" onClick={() => setShowEditModal(false)} disabled={savingEdit}>Cancelar</button>
+                <button className="btn btn-primary" onClick={saveEdit} disabled={savingEdit}>
+                  {savingEdit ? 'Salvando...' : 'Salvar Alterações'}
+                </button>
               </div>
             </div>
           </div>

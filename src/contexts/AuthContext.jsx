@@ -281,6 +281,10 @@ export function AuthProvider({ children }) {
     if (m && method === 'DELETE') return firestoreApi.deleteClient(m[1]);
 
     // ═══ VEHICLES ═══
+    if ((endpoint.match(/^\/vehicles\?/) || endpoint === '/vehicles') && method === 'GET') {
+      const params = new URLSearchParams(endpoint.split('?')[1] || '');
+      return firestoreApi.searchVehicles(params.get('search') || '', Number(params.get('limit')) || 25);
+    }
     m = endpoint.match(/^\/vehicles\/client\/([^/?]+)$/);
     if (m) return firestoreApi.getVehiclesByClient(m[1]);
     m = endpoint.match(/^\/vehicles\/([^/?]+)$/);

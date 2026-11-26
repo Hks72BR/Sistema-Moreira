@@ -4,6 +4,7 @@ import { useAuth } from '../contexts/AuthContext';
 import WhatsappLink from '../components/WhatsappLink';
 import { BrandSelect, ModelSelect } from '../components/VehicleMakeModelPicker';
 import BrandLogo from '../components/BrandLogo';
+import { getWarrantyStatus } from '../lib/warranty';
 
 const steeringLabels = { hidraulica: 'Hidráulica', eletrica: 'Elétrica', eletrohidraulica: 'Eletro-hidráulica', mecanica: 'Mecânica' };
 const statusLabels = {
@@ -316,19 +317,39 @@ export default function ClientDetail() {
             {client.serviceOrders?.length === 0 ? (
               <p style={{ color: 'var(--text-muted)' }}>Nenhuma OS</p>
             ) : (
-              client.serviceOrders?.map(so => (
-                <div key={so.id} style={{ padding: '8px 0', borderBottom: '1px solid var(--border)' }}>
-                  <Link to={`/ordens/${so.id}`} style={{ fontWeight: 500 }}>{so.code}</Link>
-                  <div style={{ fontSize: 13, color: '#64748b', display: 'flex', alignItems: 'center', gap: 6, marginTop: 2 }}>
-                    <BrandLogo make={so.make} size={16} />
-                    <span>{so.make} {so.model} {so.plate && `- ${so.plate}`}</span>
+              client.serviceOrders?.map(so => {
+                const warranty = getWarrantyStatus(so);
+                return (
+                  <div key={so.id} style={{ padding: '8px 0', borderBottom: '1px solid var(--border)' }}>
+                    <Link to={`/ordens/${so.id}`} style={{ fontWeight: 500 }}>{so.code}</Link>
+                    <div style={{ fontSize: 13, color: '#64748b', display: 'flex', alignItems: 'center', gap: 6, marginTop: 2 }}>
+                      <BrandLogo make={so.make} size={16} />
+                      <span>{so.make} {so.model} {so.plate && `- ${so.plate}`}</span>
+                    </div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 4 }}>
+                      <span className={`badge badge-${so.status}`}>{statusLabels[so.status]}</span>
+                      <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>{new Date(so.created_at).toLocaleDateString('pt-BR')}</span>
+                    </div>
+                    {warranty && warranty.state !== 'pending' && (
+                      <div
+                        style={{
+                          marginTop: 5,
+                          fontSize: 11,
+                          fontWeight: 600,
+                          padding: '3px 8px',
+                          borderRadius: 5,
+                          display: 'inline-block',
+                          background: warranty.badgeBg,
+                          color: warranty.badgeColor,
+                          border: `1px solid ${warranty.badgeBorder}`,
+                        }}
+                      >
+                        {warranty.shortLabel}
+                      </div>
+                    )}
                   </div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 4 }}>
-                    <span className={`badge badge-${so.status}`}>{statusLabels[so.status]}</span>
-                    <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>{new Date(so.created_at).toLocaleDateString('pt-BR')}</span>
-                  </div>
-                </div>
-              ))
+                );
+              })
             )}
           </div>
 
