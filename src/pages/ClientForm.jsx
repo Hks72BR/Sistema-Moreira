@@ -13,7 +13,7 @@ export default function ClientForm() {
 
   const [form, setForm] = useState({
     name: '', type: 'pf', cpf_cnpj: '', phone: '', phone2: '',
-    email: '', address: '', neighborhood: '', city: '', state: 'SP', zip_code: '', notes: ''
+    email: '', address: '', neighborhood: '', city: 'São Paulo', state: 'SP', zip_code: '', notes: ''
   });
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);

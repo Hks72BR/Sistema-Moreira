@@ -1949,3 +1949,57 @@ tbody tr:nth-child(5) { animation-delay: 0.10s; }
 
 .app-layout .table-container th:first-child,
 .app-layout .table-container td:first-child { white-space: nowrap; }
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   VEHICLE BRAND & MODEL SELECTOR (AUTOCOMPLETE COM MINI-LOGOS)
+   ═══════════════════════════════════════════════════════════════════════════ */
+
+.vehicle-select-form-group {
+  position: relative !important;
+}
+
+.brand-logo-badge svg {
+  width: 100% !important;
+  height: 100% !important;
+  display: block !important;
+}
+
+.vehicle-dropdown-menu {
+  animation: vehicleDropdownFade 0.16s cubic-bezier(0.16, 1, 0.3, 1);
+  box-shadow: 0 16px 38px rgba(0, 0, 0, 0.75), 0 0 0 1px rgba(255, 255, 255, 0.06);
+}
+
+@keyframes vehicleDropdownFade {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.99);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.vehicle-dropdown-menu::-webkit-scrollbar {
+  width: 6px;
+}
+
+.vehicle-dropdown-menu::-webkit-scrollbar-track {
+  background: rgba(0, 0, 0, 0.2);
+  border-radius: 4px;
+}
+
+.vehicle-dropdown-menu::-webkit-scrollbar-thumb {
+  background: var(--border-light, #3A3A4A);
+  border-radius: 4px;
+}
+
+.vehicle-dropdown-menu::-webkit-scrollbar-thumb:hover {
+  background: var(--gold, #F5A623);
+}
+
+@media (max-width: 640px) {
+  .vehicle-dropdown-menu {
+    max-height: 280px !important;
+  }
+}

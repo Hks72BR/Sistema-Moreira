@@ -12,25 +12,19 @@ export default function ServiceOrderForm() {
 
   const [clients, setClients] = useState([]);
   const [vehicles, setVehicles] = useState([]);
-  const [users, setUsers] = useState([]);
   const [clientId, setClientId] = useState(preClientId || '');
   const [vehicleId, setVehicleId] = useState('');
   const [clientSearch, setClientSearch] = useState('');
-  const [assignedTo, setAssignedTo] = useState('');
-  const [assignedToName, setAssignedToName] = useState('');
   const [diagnosis, setDiagnosis] = useState('');
   const [notes, setNotes] = useState('');
   const [priority, setPriority] = useState('normal');
   const [kmEntry, setKmEntry] = useState('');
   const [estimatedCompletion, setEstimatedCompletion] = useState('');
-  const [items, setItems] = useState([{ description: '', type: 'servico', quantity: 1, unit_price: 0 }]);
+  const [items, setItems] = useState([{ description: '', type: 'servico', quantity: 1, unit_price: '' }]);
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
-    if (import.meta.env.MODE === 'offline') {
-      api('/users').then(u => setUsers(u.filter(x => x.active))).catch(() => {});
-    }
     if (preClientId) {
       loadVehicles(preClientId);
       api(`/clients/${preClientId}`).then(c => setClientSearch(c.name)).catch(() => {});
@@ -57,7 +51,7 @@ export default function ServiceOrderForm() {
   };
 
   const formatCurrency = (v) => new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(v || 0);
-  const total = items.reduce((sum, i) => sum + (i.quantity * i.unit_price), 0);
+  const total = items.reduce((sum, i) => sum + ((Number(i.quantity) || 0) * (Number(i.unit_price) || 0)), 0);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -71,13 +65,11 @@ export default function ServiceOrderForm() {
         body: JSON.stringify({
           client_id: clientId,
           vehicle_id: vehicleId,
-          assigned_to: import.meta.env.MODE === 'offline' ? assignedTo || null : assignedToName.trim() || null,
-          assigned_to_name: import.meta.env.MODE === 'offline' ? undefined : assignedToName.trim(),
           diagnosis, notes, priority, km_entry: kmEntry, estimated_completion: estimatedCompletion || null,
           items: validItems.length > 0 ? validItems : undefined
         })
       });
-      navigate(`/ordens/${result.id}`);
+      navigate(`/ordens/${result.id}?promptWhatsapp=1`);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -114,20 +106,6 @@ export default function ServiceOrderForm() {
                 {vehicles.map(v => <option key={v.id} value={v.id}>{v.make} {v.model} {v.year} {v.plate && `- ${v.plate}`} ({v.steering_type})</option>)}
               </select>
             </div>
-            {import.meta.env.MODE === 'offline' ? (
-              <div className="form-group">
-                <label>Técnico Responsável</label>
-                <select value={assignedTo} onChange={e => setAssignedTo(e.target.value)}>
-                  <option value="">Selecione</option>
-                  {users.map(u => <option key={u.id} value={u.id}>{u.name}</option>)}
-                </select>
-              </div>
-            ) : (
-              <div className="form-group">
-                <label>Responsável</label>
-                <input value={assignedToName} onChange={e => setAssignedToName(e.target.value)} maxLength={80} />
-              </div>
-            )}
             <div className="form-group">
               <label>Prioridade</label>
               <select value={priority} onChange={e => setPriority(e.target.value)}>

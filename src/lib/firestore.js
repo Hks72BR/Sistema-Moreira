@@ -1,5 +1,6 @@
 import {
-  collection, doc, getDoc, getDocs,
+  collection, doc, getDoc as rawGetDoc, getDocs as rawGetDocs,
+  getDocFromCache, getDocsFromCache,
   addDoc as rawAddDoc, setDoc as rawSetDoc, updateDoc as rawUpdateDoc, deleteDoc as rawDeleteDoc,
   query, where, orderBy, limit, onSnapshot, serverTimestamp,
   writeBatch as rawWriteBatch, getCountFromServer, runTransaction
@@ -8,6 +9,64 @@ import { db, COMPANY_ID } from './firebase';
 import { uploadPhotoFile, uploadPhotoBase64, deleteStoredPhoto } from './storage';
 
 // ═══ Offline-Resilient Helpers ═══
+
+async function getDoc(reference) {
+  if (import.meta.env.MODE === 'offline') {
+    return await rawGetDoc(reference);
+  }
+  const isOffline = typeof navigator !== 'undefined' && !navigator.onLine;
+  if (isOffline) {
+    try {
+      return await getDocFromCache(reference);
+    } catch {
+      return await rawGetDoc(reference);
+    }
+  }
+  let timer;
+  try {
+    return await Promise.race([
+      rawGetDoc(reference),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('firestore-read-timeout')), 2500);
+      }),
+    ]).finally(() => clearTimeout(timer));
+  } catch (err) {
+    try {
+      return await getDocFromCache(reference);
+    } catch {
+      return await rawGetDoc(reference);
+    }
+  }
+}
+
+async function getDocs(queryRef) {
+  if (import.meta.env.MODE === 'offline') {
+    return await rawGetDocs(queryRef);
+  }
+  const isOffline = typeof navigator !== 'undefined' && !navigator.onLine;
+  if (isOffline) {
+    try {
+      return await getDocsFromCache(queryRef);
+    } catch {
+      return await rawGetDocs(queryRef);
+    }
+  }
+  let timer;
+  try {
+    return await Promise.race([
+      rawGetDocs(queryRef),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('firestore-query-timeout')), 2800);
+      }),
+    ]).finally(() => clearTimeout(timer));
+  } catch (err) {
+    try {
+      return await getDocsFromCache(queryRef);
+    } catch {
+      return await rawGetDocs(queryRef);
+    }
+  }
+}
 
 async function awaitWrite(promise) {
   if (import.meta.env.MODE === 'offline') {
@@ -72,8 +131,14 @@ async function safeCount(collectionRef) {
     const snap = await getDocs(collectionRef);
     return snap.size ?? snap.docs.length;
   }
+  let timer;
   try {
-    const countSnap = await getCountFromServer(collectionRef);
+    const countSnap = await Promise.race([
+      getCountFromServer(collectionRef),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('count-timeout')), 1800);
+      }),
+    ]).finally(() => clearTimeout(timer));
     return countSnap.data().count;
   } catch {
     const snap = await getDocs(collectionRef);
@@ -175,7 +240,13 @@ function formatDoc(d) {
 async function generateCode(prefix) {
   const year = new Date().getFullYear();
   const pref = `${prefix}-${year}-`;
-  const q = query(col(prefix === 'ORC' ? 'budgets' : 'serviceOrders'), orderBy('code', 'desc'), limit(1));
+  const q = query(
+    col(prefix === 'ORC' ? 'budgets' : 'serviceOrders'),
+    where('code', '>=', pref),
+    where('code', '<=', pref + '\uf8ff'),
+    orderBy('code', 'desc'),
+    limit(1)
+  );
   const snap = await getDocs(q);
   let seq = 1;
   if (!snap.empty) {
@@ -282,7 +353,7 @@ export async function createClient(data) {
     email: data.email || '',
     address: data.address || '',
     neighborhood: data.neighborhood || '',
-    city: data.city || '',
+    city: data.city || 'São Paulo',
     state: data.state || 'SP',
     zipCode: data.zip_code || data.zipCode || '',
     notes: data.notes || '',
@@ -450,14 +521,35 @@ export async function getBudget(budgetId) {
   budget.client_phone = budget.client_phone ?? budget.clientPhone;
   budget.client_cpf_cnpj = budget.client_cpf_cnpj ?? budget.clientCpfCnpj;
   budget.client_address = budget.client_address ?? budget.clientAddress;
+  budget.client_neighborhood = budget.client_neighborhood ?? budget.clientNeighborhood;
   budget.client_city = budget.client_city ?? budget.clientCity;
   budget.client_state = budget.client_state ?? budget.clientState;
+  budget.client_zip_code = budget.client_zip_code ?? budget.clientZipCode;
   budget.make = budget.make ?? budget.vehicleMake;
   budget.model = budget.model ?? budget.vehicleModel;
   budget.plate = budget.plate ?? budget.vehiclePlate;
   budget.year = budget.year ?? budget.vehicleYear;
   budget.steering_type = budget.steering_type ?? budget.vehicleSteeringType;
   budget.color = budget.color ?? budget.vehicleColor;
+
+  const clientId = budget.client_id || budget.clientId;
+  if (clientId) {
+    try {
+      const clientSnap = await getDoc(docRef(`clients/${clientId}`));
+      if (clientSnap.exists()) {
+        const client = toData(clientSnap);
+        budget.client_address = client.address || client.rua || (budget.client_address && budget.client_address.trim()) || '';
+        budget.client_neighborhood = client.neighborhood || client.bairro || (budget.client_neighborhood && budget.client_neighborhood.trim()) || '';
+        budget.client_city = client.city || client.cidade || (budget.client_city && budget.client_city.trim()) || '';
+        budget.client_state = client.state || client.estado || client.uf || (budget.client_state && budget.client_state.trim()) || '';
+        budget.client_zip_code = client.zipCode || client.zip_code || client.cep || (budget.client_zip_code && budget.client_zip_code.trim()) || '';
+        budget.client_phone = client.phone || client.phone2 || client.telefone || client.whatsapp || (budget.client_phone && budget.client_phone.trim()) || '';
+        budget.client_cpf_cnpj = client.cpfCnpj || client.cpf_cnpj || client.cpf || client.cnpj || (budget.client_cpf_cnpj && budget.client_cpf_cnpj.trim()) || '';
+      }
+    } catch (e) {
+      // ignore
+    }
+  }
 
   const itemsSnap = await getDocs(collection(db, 'companies', COMPANY_ID, 'budgets', budgetId, 'items'));
   budget.items = snapToList(itemsSnap).map(item => formatDoc({
@@ -517,8 +609,10 @@ export async function createBudget(data, userId, userName) {
     client_phone: client.phone || '',
     client_cpf_cnpj: client.cpfCnpj || '',
     client_address: client.address || '',
+    client_neighborhood: client.neighborhood || '',
     client_city: client.city || '',
     client_state: client.state || '',
+    client_zip_code: client.zipCode || client.zip_code || '',
     make: vehicle.make || '',
     model: vehicle.model || '',
     plate: vehicle.plate || '',
@@ -540,16 +634,83 @@ export async function createBudget(data, userId, userName) {
   return { id: budgetRef.id, code, message: 'Orçamento criado com sucesso' };
 }
 
-export async function updateBudgetStatus(budgetId, status) {
+export function formatPaymentLabel(method, installments = 1) {
+  const m = String(method || '').toLowerCase().trim();
+  const inst = Math.max(1, Number(installments) || 1);
+  if (m === 'pix') return 'PIX';
+  if (m === 'debito' || m.includes('debito') || m.includes('débito')) return 'Cartão de Débito';
+  if (m === 'credito' || m.includes('credito') || m.includes('crédito')) {
+    return inst > 1 ? `Cartão de Crédito (${inst}x)` : 'Cartão de Crédito (1x à vista)';
+  }
+  if (m === 'dinheiro' || m.includes('dinheiro') || m.includes('especie') || m.includes('espécie')) return 'Dinheiro';
+  return method ? String(method) : 'Não informado';
+}
+
+export function normalizePaymentInfo(record = {}) {
+  const rawMethod = String(record.payment_method || record.paymentMethod || '').trim();
+  const rawUpper = rawMethod.toUpperCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  const installments = Math.max(1, Number(record.payment_installments || record.paymentInstallments) || 1);
+
+  if (rawUpper === 'PIX' || rawUpper.includes('PIX')) {
+    return { key: 'pix', groupLabel: 'PIX', installments: 1, detailLabel: 'PIX' };
+  }
+  if (rawUpper === 'DEBITO' || rawUpper.includes('DEBITO')) {
+    return { key: 'debito', groupLabel: 'Cartão de Débito', installments: 1, detailLabel: 'Cartão de Débito' };
+  }
+  if (rawUpper === 'CREDITO' || rawUpper.includes('CREDITO') || rawUpper === 'CARTAO') {
+    const detailLabel = installments > 1 ? `Crédito Parcelado (${installments}x)` : 'Crédito à Vista (1x)';
+    return { key: 'credito', groupLabel: 'Cartão de Crédito', installments, detailLabel };
+  }
+  if (rawUpper === 'DINHEIRO' || rawUpper.includes('DINHEIRO') || rawUpper.includes('ESPECIE')) {
+    return { key: 'dinheiro', groupLabel: 'Dinheiro', installments: 1, detailLabel: 'Dinheiro' };
+  }
+  if (rawMethod && rawUpper !== 'OUTRO') {
+    return { key: 'outros', groupLabel: 'Outros / Legado', installments: 1, detailLabel: record.payment_label || rawMethod };
+  }
+  return { key: 'nao_informado', groupLabel: 'Não Informado', installments: 1, detailLabel: 'Não informado' };
+}
+
+export async function updateBudgetStatus(budgetId, statusOrData) {
+  const payload = typeof statusOrData === 'string' ? { status: statusOrData } : (statusOrData || {});
+  const status = payload.status;
   const validStatuses = ['pendente', 'aprovado', 'recusado', 'expirado'];
   if (!validStatuses.includes(status)) throw new Error('Status inválido');
   const ref = docRef(`budgets/${budgetId}`);
   const snap = await getDoc(ref);
   if (!snap.exists()) throw new Error('Orçamento não encontrado');
   const updates = { status, updated_at: serverTimestamp() };
-  if (status === 'aprovado') updates.approved_at = serverTimestamp();
+  if (status === 'aprovado') {
+    updates.approved_at = serverTimestamp();
+    if (payload.payment_method) {
+      const inst = payload.payment_method === 'credito' ? Math.max(1, Number(payload.payment_installments) || 1) : 1;
+      updates.payment_method = payload.payment_method;
+      updates.payment_installments = inst;
+      updates.payment_label = payload.payment_label || formatPaymentLabel(payload.payment_method, inst);
+      updates.paid_at = serverTimestamp();
+    }
+  }
   await updateDoc(ref, updates);
-  return { message: 'Status atualizado com sucesso' };
+
+  // Se já houver OS vinculada, sincronizar forma de pagamento nela também
+  const existingOsId = snap.data().service_order_id || snap.data().serviceOrderId;
+  if (existingOsId && updates.payment_method) {
+    try {
+      await updateDoc(docRef(`serviceOrders/${existingOsId}`), {
+        payment_method: updates.payment_method,
+        payment_installments: updates.payment_installments,
+        payment_label: updates.payment_label,
+        updated_at: serverTimestamp(),
+      });
+    } catch {
+      // ignora se OS não existir
+    }
+  }
+  return {
+    message: 'Status atualizado com sucesso',
+    payment_method: updates.payment_method,
+    payment_installments: updates.payment_installments,
+    payment_label: updates.payment_label,
+  };
 }
 
 export async function updateBudget(budgetId, data) {
@@ -678,6 +839,25 @@ export async function getServiceOrder(orderId) {
   if (!snap.exists()) throw new Error('Ordem de serviço não encontrada');
   const order = formatDoc(toData(snap));
 
+  const clientId = order.client_id || order.clientId;
+  if (clientId) {
+    try {
+      const clientSnap = await getDoc(docRef(`clients/${clientId}`));
+      if (clientSnap.exists()) {
+        const client = toData(clientSnap);
+        order.client_address = client.address || client.rua || (order.client_address && order.client_address.trim()) || '';
+        order.client_neighborhood = client.neighborhood || client.bairro || (order.client_neighborhood && order.client_neighborhood.trim()) || '';
+        order.client_city = client.city || client.cidade || (order.client_city && order.client_city.trim()) || '';
+        order.client_state = client.state || client.estado || client.uf || (order.client_state && order.client_state.trim()) || '';
+        order.client_zip_code = client.zipCode || client.zip_code || client.cep || (order.client_zip_code && order.client_zip_code.trim()) || '';
+        order.client_phone = client.phone || client.phone2 || client.telefone || client.whatsapp || (order.client_phone && order.client_phone.trim()) || '';
+        order.client_cpf_cnpj = client.cpfCnpj || client.cpf_cnpj || client.cpf || client.cnpj || (order.client_cpf_cnpj && order.client_cpf_cnpj.trim()) || '';
+      }
+    } catch (e) {
+      // ignore
+    }
+  }
+
   const [itemsSnap, logsSnap, photosSnap] = await Promise.all([
     getDocs(collection(db, 'companies', COMPANY_ID, 'serviceOrders', orderId, 'items')),
     getDocs(collection(db, 'companies', COMPANY_ID, 'serviceOrders', orderId, 'logs')),
@@ -734,12 +914,21 @@ export async function createServiceOrder(data, userId, userName) {
   let items = [];
   let budgetCode = '';
   let budgetTotal = 0;
+  let budgetPaymentMethod = data.payment_method || '';
+  let budgetPaymentInstallments = Number(data.payment_installments) || 1;
+  let budgetPaymentLabel = data.payment_label || '';
 
   if (budgetId) {
     const bSnap = await getDoc(docRef(`budgets/${budgetId}`));
     if (bSnap.exists()) {
-      budgetCode = bSnap.data().code || '';
-      budgetTotal = bSnap.data().total || 0;
+      const bData = bSnap.data();
+      budgetCode = bData.code || '';
+      budgetTotal = bData.total || 0;
+      if (bData.payment_method) {
+        budgetPaymentMethod = bData.payment_method;
+        budgetPaymentInstallments = Number(bData.payment_installments) || 1;
+        budgetPaymentLabel = bData.payment_label || formatPaymentLabel(bData.payment_method, budgetPaymentInstallments);
+      }
       const bItems = await getDocs(collection(db, 'companies', COMPANY_ID, 'budgets', budgetId, 'items'));
       items = snapToList(bItems).map(i => ({
         description: i.description,
@@ -797,7 +986,10 @@ export async function createServiceOrder(data, userId, userName) {
     client_cpf_cnpj: client.cpfCnpj || '',
     client_email: client.email || '',
     client_address: client.address || '',
+    client_neighborhood: client.neighborhood || '',
     client_city: client.city || '',
+    client_state: client.state || '',
+    client_zip_code: client.zipCode || client.zip_code || '',
     make: vehicle.make || '',
     model: vehicle.model || '',
     plate: vehicle.plate || '',
@@ -809,6 +1001,10 @@ export async function createServiceOrder(data, userId, userName) {
     created_by_name: userName || '',
     budget_code: budgetCode,
     budget_total: budgetTotal,
+    total: items.reduce((s, i) => s + (Number(i.total) || 0), 0) || budgetTotal || 0,
+    payment_method: budgetPaymentMethod,
+    payment_installments: budgetPaymentInstallments,
+    payment_label: budgetPaymentLabel,
   };
 
   const orderRef = doc(col('serviceOrders'));
@@ -908,6 +1104,12 @@ export async function updateOrderStatus(orderId, statusData, userId, userName) {
   if (status === 'em_andamento' && !(snap.data().started_at || snap.data().startedAt)) updates.started_at = now;
   if (status === 'concluida' && !(snap.data().completed_at || snap.data().completedAt)) updates.completed_at = now;
   if (status === 'entregue' && !(snap.data().delivered_at || snap.data().deliveredAt)) updates.delivered_at = now;
+  if (statusData.payment_method) {
+    const inst = statusData.payment_method === 'credito' ? Math.max(1, Number(statusData.payment_installments) || 1) : 1;
+    updates.payment_method = statusData.payment_method;
+    updates.payment_installments = inst;
+    updates.payment_label = statusData.payment_label || formatPaymentLabel(statusData.payment_method, inst);
+  }
 
   await updateDoc(ref, updates);
 
@@ -949,6 +1151,11 @@ export async function updateServiceOrder(orderId, data, userId, userName) {
     km_exit: data.km_exit ?? data.kmExit ?? e.km_exit ?? e.kmExit,
     estimated_completion: data.estimated_completion ?? data.estimatedCompletion ?? e.estimated_completion ?? e.estimatedCompletion,
     priority: data.priority ?? e.priority,
+    payment_method: data.payment_method ?? e.payment_method,
+    payment_installments: data.payment_installments !== undefined ? Number(data.payment_installments) || 1 : e.payment_installments,
+    payment_label: data.payment_method
+      ? formatPaymentLabel(data.payment_method, data.payment_installments || e.payment_installments || 1)
+      : e.payment_label,
     updated_at: serverTimestamp(),
   }));
 
@@ -1192,6 +1399,17 @@ export async function getMonthlyReport(month, year) {
     getDocs(col('budgets')),
   ]);
 
+  const allBudgetsList = snapToList(budgetsSnap).map(formatDoc);
+  const budgetMapById = new Map();
+  allBudgetsList.forEach(b => {
+    const pInfo = normalizePaymentInfo(b);
+    b.payment_key = pInfo.key;
+    b.payment_group = pInfo.groupLabel;
+    b.payment_installments = pInfo.installments;
+    b.payment_label = b.payment_label || pInfo.detailLabel;
+    budgetMapById.set(b.id, b);
+  });
+
   const allYearOrders = snapToList(osSnap)
     .map(formatDoc)
     .filter(order => {
@@ -1199,7 +1417,7 @@ export async function getMonthlyReport(month, year) {
       return createdAt >= yearStart && createdAt < yearEnd;
     });
 
-    // Otimização de performance: utilizar o total já salvo em cada OS (evita centenas de consultas lentas a subcoleções)
+  // Otimização de performance: utilizar o total já salvo em cada OS e herdar pagamento do orçamento se aplicável
   allYearOrders.forEach((order) => {
     const totalVal = Number(order.total) || Number(order.budget_total) || 0;
     order.items = order.items || [];
@@ -1207,6 +1425,24 @@ export async function getMonthlyReport(month, year) {
     order.parts_total = Number(order.parts_total) || 0;
     order.total = totalVal;
     order.assigned_name = order.assigned_to_name || order.assignedToName || order.assigned_name || '';
+
+    const linkedBudgetId = order.budget_id || order.budgetId;
+    const linkedBudget = linkedBudgetId ? budgetMapById.get(linkedBudgetId) : null;
+    if (!order.payment_method && linkedBudget?.payment_method) {
+      order.payment_method = linkedBudget.payment_method;
+      order.payment_installments = linkedBudget.payment_installments;
+      order.payment_label = linkedBudget.payment_label;
+    }
+    const pInfo = normalizePaymentInfo(order);
+    order.payment_key = pInfo.key;
+    order.payment_group = pInfo.groupLabel;
+    order.payment_installments = pInfo.installments;
+    order.payment_label = order.payment_label || pInfo.detailLabel;
+    order.origin_label = order.budget_code
+      ? `OS ${order.code} (Orç. ${order.budget_code})`
+      : order.legacyBudgetCode
+      ? `OS ${order.code} (${order.legacyBudgetCode})`
+      : `OS ${order.code} (Direta)`;
   });
 
   // Evolução mês a mês do ano selecionado (1 a 12)
@@ -1261,8 +1497,7 @@ export async function getMonthlyReport(month, year) {
   const averageTicket = completedOrders.length > 0 ? revenue / completedOrders.length : 0;
 
   // Orçamentos do período
-  const budgets = snapToList(budgetsSnap)
-    .map(formatDoc)
+  const budgets = allBudgetsList
     .filter(b => {
       const createdAt = new Date(b.created_at || b.createdAt);
       return createdAt >= startDate && createdAt < endDate;
@@ -1272,6 +1507,103 @@ export async function getMonthlyReport(month, year) {
   const approvedBudgets = budgets.filter(b => b.status === 'aprovado');
   const pendingBudgets = budgets.filter(b => b.status === 'pendente');
   const rejectedBudgets = budgets.filter(b => ['recusado', 'expirado'].includes(b.status));
+
+  // Identificar orçamentos aprovados/pagos que ainda não possuem uma OS concluída/entregue no período (evita duplicidade e garante entrada imediata)
+  const completedBudgetIds = new Set(
+    completedOrders.map(o => o.budget_id || o.budgetId).filter(Boolean)
+  );
+  const standalonePaidBudgets = approvedBudgets.filter(
+    b => !completedBudgetIds.has(b.id)
+  );
+  const standaloneBudgetsRevenue = standalonePaidBudgets.reduce((sum, b) => sum + (Number(b.total) || 0), 0);
+  const totalRealizedRevenue = revenue + standaloneBudgetsRevenue;
+
+  // Construir lista unificada de Entradas de Valores (com Origem detalhada e Forma de Pagamento)
+  const financialEntries = [
+    ...completedOrders.map(o => ({
+      id: `entry_os_${o.id}`,
+      doc_id: o.id,
+      doc_type: 'os',
+      code: o.code,
+      date: o.completed_at || o.delivered_at || o.created_at || o.createdAt,
+      origin_type: o.budget_code || o.legacyBudgetCode ? 'os_orcamento' : 'os_direta',
+      origin_title: `Ordem de Serviço ${o.code}`,
+      origin_subtitle: o.budget_code
+        ? `Originada do Orçamento ${o.budget_code}`
+        : o.legacyBudgetCode
+        ? `Originada do Orçamento ${o.legacyBudgetCode}`
+        : 'Ordem de Serviço Direta',
+      client_id: o.client_id || o.clientId || '',
+      client_name: o.client_name || 'Cliente',
+      vehicle_desc: [o.make, o.model, o.year].filter(Boolean).join(' ').trim(),
+      plate: o.plate || '',
+      payment_key: o.payment_key,
+      payment_group: o.payment_group,
+      payment_label: o.payment_label,
+      payment_installments: o.payment_installments || 1,
+      amount: Number(o.total) || 0,
+      link: `/ordens/${o.id}`,
+    })),
+    ...standalonePaidBudgets.map(b => ({
+      id: `entry_budget_${b.id}`,
+      doc_id: b.id,
+      doc_type: 'budget',
+      code: b.code,
+      date: b.approved_at || b.created_at || b.createdAt,
+      origin_type: 'orcamento_aprovado',
+      origin_title: `Orçamento Aprovado ${b.code}`,
+      origin_subtitle: b.service_order_id ? 'Orçamento Pago (OS em execução)' : 'Pago na aprovação do Orçamento',
+      client_id: b.client_id || b.clientId || '',
+      client_name: b.client_name || 'Cliente',
+      vehicle_desc: [b.make, b.model, b.year].filter(Boolean).join(' ').trim(),
+      plate: b.plate || '',
+      payment_key: b.payment_key,
+      payment_group: b.payment_group,
+      payment_label: b.payment_label,
+      payment_installments: b.payment_installments || 1,
+      amount: Number(b.total) || 0,
+      link: `/orcamentos/${b.id}`,
+    })),
+  ].sort((a, b) => new Date(b.date || 0) - new Date(a.date || 0));
+
+  // Agrupamento de Receita por Forma de Pagamento (De onde mais vem receita)
+  const paymentGroupsMap = {
+    pix: { key: 'pix', label: 'PIX', count: 0, revenue: 0, installmentsMap: {} },
+    credito: { key: 'credito', label: 'Cartão de Crédito', count: 0, revenue: 0, installmentsMap: {} },
+    debito: { key: 'debito', label: 'Cartão de Débito', count: 0, revenue: 0, installmentsMap: {} },
+    dinheiro: { key: 'dinheiro', label: 'Dinheiro', count: 0, revenue: 0, installmentsMap: {} },
+    outros: { key: 'outros', label: 'Outros / Legado', count: 0, revenue: 0, installmentsMap: {} },
+    nao_informado: { key: 'nao_informado', label: 'Não Informado', count: 0, revenue: 0, installmentsMap: {} },
+  };
+
+  for (const entry of financialEntries) {
+    const gKey = paymentGroupsMap[entry.payment_key] ? entry.payment_key : 'nao_informado';
+    const grp = paymentGroupsMap[gKey];
+    grp.count += 1;
+    grp.revenue += entry.amount || 0;
+    if (gKey === 'credito') {
+      const instKey = entry.payment_installments > 1 ? `${entry.payment_installments}x` : '1x (À vista)';
+      if (!grp.installmentsMap[instKey]) {
+        grp.installmentsMap[instKey] = { label: instKey, installments: entry.payment_installments, count: 0, revenue: 0 };
+      }
+      grp.installmentsMap[instKey].count += 1;
+      grp.installmentsMap[instKey].revenue += entry.amount || 0;
+    }
+  }
+
+  const byPaymentMethod = Object.values(paymentGroupsMap)
+    .filter(g => g.count > 0 || ['pix', 'credito', 'debito', 'dinheiro'].includes(g.key))
+    .map(g => ({
+      key: g.key,
+      label: g.label,
+      count: g.count,
+      revenue: g.revenue,
+      percentage: totalRealizedRevenue > 0 ? Math.round((g.revenue / totalRealizedRevenue) * 100) : 0,
+      installmentsBreakdown: Object.values(g.installmentsMap).sort((a, b) => a.installments - b.installments),
+    }))
+    .sort((a, b) => b.revenue - a.revenue || b.count - a.count);
+
+  const topPaymentMethod = byPaymentMethod.find(p => p.count > 0 && p.key !== 'nao_informado') || byPaymentMethod.find(p => p.count > 0) || null;
 
   const budgetsSummary = {
     total_count: budgets.length,
@@ -1332,6 +1664,10 @@ export async function getMonthlyReport(month, year) {
   return {
     orders,
     budgets,
+    financialEntries,
+    byPaymentMethod,
+    topPaymentMethod,
+    standaloneBudgetsRevenue,
     totals: {
       total_os: totalOS,
       entregues,
@@ -1339,14 +1675,15 @@ export async function getMonthlyReport(month, year) {
       em_andamento: emAndamento,
       canceladas,
     },
-    revenue,
+    revenue: totalRealizedRevenue,
+    osRevenue: revenue,
     deliveredRevenue,
     awaitingPickupRevenue,
     inProgressRevenue,
     canceledRevenue,
     servicesRevenue,
     partsRevenue,
-    averageTicket,
+    averageTicket: financialEntries.length > 0 ? totalRealizedRevenue / financialEntries.length : averageTicket,
     budgetsSummary,
     yearlyBreakdown,
     topServices,
@@ -1425,7 +1762,7 @@ export async function getSettings() {
     email: data.email || '',
     address: data.address || '',
     neighborhood: data.neighborhood || '',
-    city: data.city || '',
+    city: data.city || 'São Paulo',
     state: data.state || 'SP',
     zip_code: data.zipCode || data.zip_code || '',
   };
@@ -1441,12 +1778,129 @@ export async function updateSettings(data) {
     email: data.email || '',
     address: data.address || '',
     neighborhood: data.neighborhood || '',
-    city: data.city || '',
+    city: data.city || 'São Paulo',
     state: data.state || 'SP',
     zipCode: data.zip_code || data.zipCode || '',
     updatedAt: serverTimestamp(),
   }, { merge: true });
   return { message: 'Configurações salvas com sucesso' };
+}
+
+// ═══ FINANCE SECURITY (PIN HASH NO FIRESTORE) ═══
+
+async function sha256Hex(message) {
+  const msgBuffer = new TextEncoder().encode(message);
+  const hashBuffer = await crypto.subtle.digest('SHA-256', msgBuffer);
+  const hashArray = Array.from(new Uint8Array(hashBuffer));
+  return hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
+}
+
+function timingSafeEqualHex(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+export async function verifyFinanceAccess(pin) {
+  const cleanPin = String(pin || '').trim();
+  if (!cleanPin) {
+    throw new Error('Digite a senha de acesso ao Financeiro.');
+  }
+
+  let sec = null;
+  try {
+    const secSnap = await getDoc(doc(db, 'companies', COMPANY_ID, 'security', 'finance'));
+    if (secSnap.exists()) {
+      sec = secSnap.data();
+    }
+  } catch {
+    // Fallback para campo financeSecurity no documento da empresa caso rules ainda estejam propagando
+  }
+
+  if (!sec || !sec.pinHash || !sec.salt) {
+    try {
+      const companySnap = await getDoc(doc(db, 'companies', COMPANY_ID));
+      if (companySnap.exists() && companySnap.data()?.financeSecurity) {
+        sec = companySnap.data().financeSecurity;
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  // Se estiver offline e não estiver no cache do Firestore, usar hash SHA-256 salvo localmente (sem senha em texto puro)
+  if ((!sec || !sec.pinHash || !sec.salt) && typeof localStorage !== 'undefined') {
+    try {
+      const cachedSec = JSON.parse(localStorage.getItem('moreira.financeSecurityHash') || 'null');
+      if (cachedSec?.pinHash && cachedSec?.salt) {
+        sec = cachedSec;
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  if (sec?.pinHash && sec?.salt && typeof localStorage !== 'undefined') {
+    try {
+      localStorage.setItem(
+        'moreira.financeSecurityHash',
+        JSON.stringify({
+          salt: sec.salt,
+          pinHash: sec.pinHash,
+          timeoutSeconds: Number(sec.timeoutSeconds) || 180,
+        })
+      );
+    } catch {
+      // ignore
+    }
+  }
+
+  if (!sec || !sec.pinHash || !sec.salt) {
+    throw new Error('Configuração de segurança financeira não encontrada no Firebase.');
+  }
+
+  const candidateHash = await sha256Hex(`${sec.salt}:${cleanPin}`);
+  if (!timingSafeEqualHex(candidateHash, String(sec.pinHash).toLowerCase())) {
+    throw new Error('Senha incorreta. Acesso ao Financeiro negado.');
+  }
+
+  return {
+    authorized: true,
+    timeoutSeconds: Number(sec.timeoutSeconds) || 180,
+  };
+}
+
+let _prewarmStarted = false;
+export async function prewarmOfflineCache() {
+  if (_prewarmStarted || (typeof navigator !== 'undefined' && !navigator.onLine)) return;
+  _prewarmStarted = true;
+  try {
+    // 1. Configurações da empresa e hash de segurança financeira
+    rawGetDoc(doc(db, 'companies', COMPANY_ID, 'security', 'finance'))
+      .then((snap) => {
+        if (snap.exists() && snap.data()?.pinHash && typeof localStorage !== 'undefined') {
+          const d = snap.data();
+          localStorage.setItem(
+            'moreira.financeSecurityHash',
+            JSON.stringify({ salt: d.salt, pinHash: d.pinHash, timeoutSeconds: Number(d.timeoutSeconds) || 180 })
+          );
+        }
+      })
+      .catch(() => {});
+    rawGetDoc(doc(db, 'companies', COMPANY_ID)).catch(() => {});
+
+    // 2. Pré-carregar clientes, orçamentos e OS recentes para o IndexedDB local
+    setTimeout(() => {
+      getClients({ limitCount: 50 }).catch(() => {});
+      rawGetDocs(query(col('budgets'), limit(80))).catch(() => {});
+      rawGetDocs(query(col('serviceOrders'), limit(150))).catch(() => {});
+    }, 1200);
+  } catch {
+    // ignore
+  }
 }
 
 // ═══ USERS ═══

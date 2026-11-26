@@ -1,8 +1,9 @@
 import { useState, useEffect, useRef } from 'react';
-import { useParams, Link, useNavigate } from 'react-router-dom';
+import { useParams, Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import Icon from '../components/Icon';
-import WhatsappLink, { getWhatsappUrl } from '../components/WhatsappLink';
+import WhatsappLink from '../components/WhatsappLink';
+import WhatsappReceiptModal from '../components/WhatsappReceiptModal';
 import { compressPhoto, compressBase64Photo } from '../lib/photoCompression';
 import * as firestoreApi from '../lib/firestore';
 import * as storage from '../lib/storage';
@@ -38,16 +39,16 @@ export default function ServiceOrderDetail() {
   const { id } = useParams();
   const { api, user, dataVersion } = useAuth();
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [order, setOrder] = useState(null);
   const [company, setCompany] = useState({});
   const [loading, setLoading] = useState(true);
   const [deletingOrder, setDeletingOrder] = useState(false);
   const [logText, setLogText] = useState('');
   const [showEditModal, setShowEditModal] = useState(false);
-  const [showCompletionModal, setShowCompletionModal] = useState(false);
-  const [completionSaving, setCompletionSaving] = useState(false);
-  const [completionError, setCompletionError] = useState('');
-  const [completionNotice, setCompletionNotice] = useState(null);
+  const [showWhatsappModal, setShowWhatsappModal] = useState(false);
+  const [whatsappModalTitle, setWhatsappModalTitle] = useState('');
+  const [pendingStatusTransition, setPendingStatusTransition] = useState(null);
   const [editForm, setEditForm] = useState({});
   const [users, setUsers] = useState([]);
   const [photos, setPhotos] = useState([]);
@@ -60,8 +61,33 @@ export default function ServiceOrderDetail() {
   const streamRef = useRef(null);
   const fileInputRef = useRef(null);
 
-  const loadOrder = () => {
-    api(`/service-orders/${id}`).then(data => { setOrder(data); setLoading(false); }).catch(() => setLoading(false));
+  const loadOrder = (openPromptAfterLoad = false, promptTitle = '') => {
+    api(`/service-orders/${id}`).then(async (data) => {
+      const cId = data?.client_id || data?.clientId;
+      if (data && cId && (!data.client_address || !data.client_neighborhood || !data.client_city)) {
+        try {
+          const client = await api(`/clients/${cId}?basic=true`);
+          if (client) {
+            data.client_address = (data.client_address && data.client_address.trim()) || client.address || client.rua || '';
+            data.client_neighborhood = (data.client_neighborhood && data.client_neighborhood.trim()) || client.neighborhood || client.bairro || '';
+            data.client_city = (data.client_city && data.client_city.trim()) || client.city || client.cidade || '';
+            data.client_state = (data.client_state && data.client_state.trim()) || client.state || client.estado || client.uf || '';
+            data.client_zip_code = (data.client_zip_code && data.client_zip_code.trim()) || client.zipCode || client.zip_code || client.cep || '';
+            data.client_phone = (data.client_phone && data.client_phone.trim()) || client.phone || client.phone2 || client.telefone || '';
+            data.client_cpf_cnpj = (data.client_cpf_cnpj && data.client_cpf_cnpj.trim()) || client.cpfCnpj || client.cpf || '';
+          }
+        } catch (e) {
+          // ignore
+        }
+      }
+      setOrder(data);
+      setLoading(false);
+      if (openPromptAfterLoad && data) {
+        setPendingStatusTransition(null);
+        setWhatsappModalTitle(promptTitle || `OS ${data.code} Finalizada!`);
+        setShowWhatsappModal(true);
+      }
+    }).catch(() => setLoading(false));
   };
 
   const loadPhotos = async () => {
@@ -84,7 +110,13 @@ export default function ServiceOrderDetail() {
   };
 
   useEffect(() => {
-    loadOrder();
+    const shouldPrompt = searchParams.get('promptWhatsapp') === '1';
+    if (shouldPrompt) {
+      const nextParams = new URLSearchParams(searchParams);
+      nextParams.delete('promptWhatsapp');
+      setSearchParams(nextParams, { replace: true });
+    }
+    loadOrder(shouldPrompt);
     loadPhotos();
     api('/settings').then(data => { if (data) setCompany(data); }).catch(() => {});
   }, [id, dataVersion]);
@@ -103,10 +135,14 @@ export default function ServiceOrderDetail() {
   const formatDate = (d) => d ? new Date(d).toLocaleString('pt-BR') : '-';
 
   const changeStatus = async (status) => {
-    if (status === 'concluida') {
-      setCompletionError('');
-      setCompletionNotice(null);
-      setShowCompletionModal(true);
+    if (status === 'concluida' || status === 'entregue') {
+      setPendingStatusTransition(status);
+      setWhatsappModalTitle(
+        status === 'concluida'
+          ? `Finalizar OS ${order.code}`
+          : `Registrar Entrega — OS ${order.code}`
+      );
+      setShowWhatsappModal(true);
       return;
     }
     const statusNames = { em_andamento: 'Iniciar Serviço', concluida: 'Concluir', entregue: 'Registrar Entrega', cancelada: 'Cancelar', aguardando_peca: 'Aguardar Peça' };
@@ -117,56 +153,17 @@ export default function ServiceOrderDetail() {
     } catch (err) { alert(err.message); }
   };
 
-  const completeOrder = async (notifyClient) => {
-    if (completionSaving) return;
-    const vehicleName = [order.make, order.model].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
-    const clientFirstName = order.client_name?.trim().split(/\s+/)[0];
-    const serviceDescriptions = order.items?.map(item => item.description?.trim()).filter(Boolean) || [];
-    const servicesText = order.services_performed?.trim()
-      || (serviceDescriptions.length ? serviceDescriptions.map(description => `• ${description}`).join('\n') : '');
-    const messageParts = [
-      `Olá${clientFirstName ? `, *${clientFirstName}*` : ''}! 👋`,
-      'Temos uma ótima notícia: o serviço do seu veículo foi concluído com sucesso.',
-      `*ORDEM DE SERVIÇO*\n${order.code}`,
-      [vehicleName && `*VEÍCULO*\n${vehicleName}`, order.plate && `Placa: ${order.plate.trim().toUpperCase()}`].filter(Boolean).join('\n'),
-      servicesText && `*SERVIÇOS REALIZADOS*\n${servicesText}`,
-      'Agradecemos por escolher a *Moreira Direções*.\nConte conosco sempre que precisar. 🤝'
-    ].filter(Boolean);
-    const whatsappUrl = notifyClient ? getWhatsappUrl(order.client_phone, messageParts.join('\n')) : '';
-    const whatsappWindow = notifyClient && whatsappUrl ? window.open('about:blank', '_blank') : null;
-    if (whatsappWindow) whatsappWindow.opener = null;
-
-    setCompletionSaving(true);
-    setCompletionError('');
-    try {
-      await api(`/service-orders/${id}/status`, { method: 'PUT', body: JSON.stringify({ status: 'concluida' }) });
-      setShowCompletionModal(false);
-      loadOrder();
-      if (!notifyClient) {
-        setCompletionNotice({
-          title: 'OS concluída',
-          message: 'Lembre-se de entrar em contato com o cliente para avisar que o serviço foi finalizado.'
-        });
-      } else if (!whatsappUrl) {
-        setCompletionNotice({
-          title: 'OS concluída',
-          message: 'Não há um número de WhatsApp válido cadastrado para este cliente. Será necessário entrar em contato por outro meio.'
-        });
-      } else if (whatsappWindow) {
-        whatsappWindow.location.href = whatsappUrl;
-      } else {
-        setCompletionNotice({
-          title: 'OS concluída',
-          message: 'O navegador bloqueou a abertura automática. Use o link abaixo para abrir o WhatsApp.',
-          whatsappUrl
-        });
-      }
-    } catch (err) {
-      whatsappWindow?.close();
-      setCompletionError(`Não foi possível concluir a OS: ${err.message}`);
-    } finally {
-      setCompletionSaving(false);
-    }
+  const applyPendingStatusIfAny = async (paymentPayload = null) => {
+    if (!pendingStatusTransition) return;
+    await api(`/service-orders/${id}/status`, {
+      method: 'PUT',
+      body: JSON.stringify({
+        status: pendingStatusTransition,
+        ...(paymentPayload || {}),
+      }),
+    });
+    setPendingStatusTransition(null);
+    loadOrder();
   };
 
   const addLog = async () => {
@@ -196,7 +193,7 @@ export default function ServiceOrderDetail() {
     try {
       await api(`/service-orders/${id}`, { method: 'PUT', body: JSON.stringify(editForm) });
       setShowEditModal(false);
-      loadOrder();
+      loadOrder(true, `OS ${order.code} Atualizada!`);
     } catch (err) { alert(err.message); }
   };
 
@@ -357,6 +354,17 @@ export default function ServiceOrderDetail() {
           )}
         </h2>
         <div className="actions">
+          <button
+            className="btn btn-primary"
+            onClick={() => {
+              setPendingStatusTransition(null);
+              setWhatsappModalTitle(`Enviar Comprovante — OS ${order.code}`);
+              setShowWhatsappModal(true);
+            }}
+            style={{ background: '#25D366', borderColor: '#25D366', color: '#081c10', fontWeight: 700 }}
+          >
+            📲 Enviar WhatsApp
+          </button>
           <button className="btn btn-outline" onClick={() => printServiceOrder(order, company)}>
             <Icon name="printer" /> Imprimir OS
           </button>
@@ -384,11 +392,24 @@ export default function ServiceOrderDetail() {
             <div className="detail-info">
               <div className="info-row"><span className="info-label">Cliente:</span><span className="info-value"><Link to={`/clientes/${order.client_id}`}>{order.client_name}</Link></span></div>
               <div className="info-row"><span className="info-label">WhatsApp:</span><span className="info-value"><WhatsappLink phone={order.client_phone} /></span></div>
+              {order.client_address && (
+                <div className="info-row">
+                  <span className="info-label">Endereço:</span>
+                  <span className="info-value">
+                    {[order.client_address, order.client_neighborhood, [order.client_city, order.client_state].filter(Boolean).join(' - ')].filter(Boolean).join(', ')}
+                  </span>
+                </div>
+              )}
               <div className="info-row"><span className="info-label">Veículo:</span><span className="info-value">{order.make} {order.model} {order.year} {order.color && `(${order.color})`}</span></div>
               <div className="info-row"><span className="info-label">Placa:</span><span className="info-value">{order.plate || '-'}</span></div>
               <div className="info-row"><span className="info-label">Direção:</span><span className="info-value">{steeringLabels[order.steering_type] || order.steering_type}</span></div>
-              <div className="info-row"><span className="info-label">Responsável:</span><span className="info-value">{order.assigned_to_name || order.assigned_name || 'Não atribuído'}</span></div>
-              <div className="info-row"><span className="info-label">Criado por:</span><span className="info-value">{order.created_by_name}</span></div>
+              <div className="info-row">
+                <span className="info-label">Forma de Pagamento:</span>
+                <span className="info-value" style={{ fontWeight: 700, color: order.payment_label || order.payment_method ? 'var(--success)' : 'var(--text-muted)' }}>
+                  {order.payment_label || firestoreApi.formatPaymentLabel(order.payment_method, order.payment_installments) || 'Não informado'}
+                </span>
+              </div>
+              <div className="info-row"><span className="info-label">Garantia:</span><span className="info-value" style={{ color: 'var(--primary)', fontWeight: 700, fontSize: 15 }}>🛡️ 6 MESES DE GARANTIA em serviços e peças</span></div>
               <div className="info-row"><span className="info-label">KM Entrada:</span><span className="info-value">{order.km_entry || '-'}</span></div>
               {order.km_exit && <div className="info-row"><span className="info-label">KM Saída:</span><span className="info-value">{order.km_exit}</span></div>}
               {order.budget_code && <div className="info-row"><span className="info-label">Orçamento:</span><span className="info-value"><Link to={`/orcamentos/${order.budget_id}`}>{order.budget_code}</Link></span></div>}
@@ -561,65 +582,26 @@ export default function ServiceOrderDetail() {
         </div>
       </div>
 
-      {showCompletionModal && (
-        <div className="modal-overlay" onClick={() => { if (!completionSaving) setShowCompletionModal(false); }}>
-          <div className="modal" role="dialog" aria-modal="true" aria-labelledby="completion-title" onClick={e => e.stopPropagation()}>
-            <h3 id="completion-title">Finalizar OS {order.code}</h3>
-            <p>Deseja informar ao cliente <strong>{order.client_name}</strong> que o serviço foi finalizado?</p>
-            <p style={{ color: 'var(--text-secondary)' }}>Ao escolher Sim, o WhatsApp será aberto com uma mensagem pronta para revisar e enviar.</p>
-            {completionError && <div className="alert alert-error">{completionError}</div>}
-            <div className="form-actions">
-              <button className="btn btn-outline" onClick={() => completeOrder(false)} disabled={completionSaving}>
-                {completionSaving ? 'Finalizando...' : 'Não, avisarei depois'}
-              </button>
-              <button className="btn btn-primary" onClick={() => completeOrder(true)} disabled={completionSaving}>
-                {completionSaving ? 'Finalizando...' : 'Sim, avisar pelo WhatsApp'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {completionNotice && (
-        <div className="modal-overlay" onClick={() => setCompletionNotice(null)}>
-          <div className="modal" role="dialog" aria-modal="true" aria-labelledby="completion-notice-title" onClick={e => e.stopPropagation()}>
-            <h3 id="completion-notice-title">{completionNotice.title}</h3>
-            <p>{completionNotice.message}</p>
-            {completionNotice.whatsappUrl && (
-              <a className="btn btn-primary" href={completionNotice.whatsappUrl} target="_blank" rel="noopener noreferrer">
-                Abrir WhatsApp
-              </a>
-            )}
-            <div className="form-actions">
-              <button className="btn btn-outline" onClick={() => setCompletionNotice(null)}>Fechar</button>
-            </div>
-          </div>
-        </div>
-      )}
+      <WhatsappReceiptModal
+        isOpen={showWhatsappModal}
+        onClose={() => {
+          setPendingStatusTransition(null);
+          setShowWhatsappModal(false);
+        }}
+        docType="os"
+        docData={order}
+        company={company}
+        customTitle={whatsappModalTitle}
+        showPaymentSelector={Boolean(pendingStatusTransition === 'concluida' || pendingStatusTransition === 'entregue')}
+        onConfirmAction={applyPendingStatusIfAny}
+        onDeclineAction={applyPendingStatusIfAny}
+      />
 
       {/* Edit Modal */}
       {showEditModal && (
         <div className="modal-overlay" onClick={() => setShowEditModal(false)}>
           <div className="modal" onClick={e => e.stopPropagation()}>
             <h3>Editar OS {order.code}</h3>
-            {import.meta.env.MODE === 'offline' ? (
-              <div className="form-group">
-                <label>Técnico Responsável</label>
-                <select value={editForm.assigned_to} onChange={e => setEditForm({...editForm, assigned_to: e.target.value})}>
-                  <option value="">Selecione</option>
-                  {users.map(u => <option key={u.id} value={u.id}>{u.name}</option>)}
-                </select>
-              </div>
-            ) : (
-              <div className="form-group">
-                <label>Responsável</label>
-                <input
-                  value={editForm.assigned_to_name || ''}
-                  onChange={e => setEditForm({ ...editForm, assigned_to_name: e.target.value })}
-                  maxLength={80}
-                />
-              </div>
-            )}
             <div className="form-group">
               <label>Prioridade</label>
               <select value={editForm.priority} onChange={e => setEditForm({...editForm, priority: e.target.value})}>

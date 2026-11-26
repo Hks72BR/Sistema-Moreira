@@ -1,7 +1,7 @@
 import { createContext, useContext, useState, useEffect } from 'react';
 import { initializeApp, deleteApp } from 'firebase/app';
 import {
-  browserSessionPersistence,
+  browserLocalPersistence,
   createUserWithEmailAndPassword,
   EmailAuthProvider,
   getAuth as getSecondaryAuth,
@@ -90,14 +90,14 @@ export function AuthProvider({ children }) {
         return;
       } else if (firebaseUser?.isAnonymous) {
         try {
-          const name = (sessionStorage.getItem('moreira.userName') || localStorage.getItem('moreira.userName') || '')?.trim();
-          setUser(name ? {
+          const name = (sessionStorage.getItem('moreira.userName') || localStorage.getItem('moreira.userName') || 'Moreira Direções')?.trim() || 'Moreira Direções';
+          setUser({
             id: firebaseUser.uid,
             username: name,
             name,
             role: 'admin',
             email: null,
-          } : null);
+          });
         } catch (error) {
           console.error('Falha ao recuperar o nome do usuário:', error);
           setUser(null);
@@ -105,7 +105,8 @@ export function AuthProvider({ children }) {
         }
       } else if (import.meta.env.MODE !== 'offline') {
         const savedName = (sessionStorage.getItem('moreira.userName') || localStorage.getItem('moreira.userName') || '')?.trim();
-        if (savedName && typeof navigator !== 'undefined' && !navigator.onLine) {
+        if (savedName) {
+          // Mantém a sessão ativa localmente mesmo se a internet tiver caído (roteador ligado sem sinal WAN)
           setUser({
             id: 'offline_session',
             username: savedName,
@@ -113,6 +114,9 @@ export function AuthProvider({ children }) {
             role: 'admin',
             email: null,
           });
+          if (typeof navigator === 'undefined' || navigator.onLine) {
+            signInAnonymously(auth).catch(() => {});
+          }
         } else {
           setUser(null);
         }
@@ -143,6 +147,9 @@ export function AuthProvider({ children }) {
     };
 
     try {
+      // Pré-aquecer cache offline em segundo plano quando online para que Clientes, Veículos, OS e Orçamentos funcionem sem internet
+      firestoreApi.prewarmOfflineCache?.();
+
       // Otimização: escutar apenas ordens de serviço ativas e orçamentos pendentes
       // Evita baixar mais de 9.000 documentos históricos no login
       const activeOrdersQuery = query(
@@ -167,9 +174,8 @@ export function AuthProvider({ children }) {
     };
   }, [user?.id]);
 
-  const login = async (displayName, password) => {
-    const name = displayName.trim();
-    if (!name) throw new Error('Digite seu nome para entrar.');
+  const login = async (displayName = 'Moreira Direções', password) => {
+    const name = (displayName && String(displayName).trim()) || 'Moreira Direções';
 
     if (import.meta.env.MODE === 'offline') {
       const loginEmail = name.includes('@') ? name : `${name}@moreira.app`;
@@ -190,26 +196,27 @@ export function AuthProvider({ children }) {
     localStorage.setItem('moreira.userName', name);
     let firebaseUser = auth.currentUser;
     try {
-      await setPersistence(auth, browserSessionPersistence);
+      await setPersistence(auth, browserLocalPersistence);
       if (!firebaseUser?.isAnonymous) {
         if (firebaseUser) await signOut(auth);
-        firebaseUser = (await signInAnonymously(auth)).user;
+        const signInPromise = signInAnonymously(auth);
+        const timeoutPromise = new Promise((_, reject) =>
+          setTimeout(() => reject(new Error('auth/network-timeout')), 2500)
+        );
+        firebaseUser = (await Promise.race([signInPromise, timeoutPromise])).user;
       }
     } catch (error) {
-      if (typeof navigator !== 'undefined' && !navigator.onLine) {
-        const offlineFallbackUser = {
-          id: firebaseUser?.uid || 'offline_session',
-          username: name,
-          name,
-          role: 'admin',
-          email: null,
-        };
-        setUser(offlineFallbackUser);
-        return { user: offlineFallbackUser };
-      }
-      sessionStorage.removeItem('moreira.userName');
-      localStorage.removeItem('moreira.userName');
-      throw error;
+      // Se a internet caiu (mesmo com Wi-Fi/cabo conectado ao roteador), entra em modo offline local sem bloquear o acesso!
+      console.warn('Entrando em modo offline local (sem conexão com servidor de autenticação):', error?.message || error);
+      const offlineFallbackUser = {
+        id: firebaseUser?.uid || 'offline_session',
+        username: name,
+        name,
+        role: 'admin',
+        email: null,
+      };
+      setUser(offlineFallbackUser);
+      return { user: offlineFallbackUser };
     }
 
     const u = {
@@ -248,9 +255,10 @@ export function AuthProvider({ children }) {
       await updatePassword(auth.currentUser, body.newPassword);
       return { message: 'Senha alterada com sucesso' };
     }
-    // ═══ SETTINGS ═══
+    // ═══ SETTINGS & SECURITY ═══
     if (endpoint === '/settings' && method === 'GET') return firestoreApi.getSettings();
     if (endpoint === '/settings' && method === 'PUT') return firestoreApi.updateSettings(body);
+    if (endpoint === '/security/finance/verify' && method === 'POST') return firestoreApi.verifyFinanceAccess(body.pin);
 
     // ═══ CLIENTS ═══
     if (endpoint === '/clients' && method === 'POST') return firestoreApi.createClient(body);
@@ -292,7 +300,7 @@ export function AuthProvider({ children }) {
       });
     }
     m = endpoint.match(/^\/budgets\/([^/?]+)\/status$/);
-    if (m && method === 'PUT') return firestoreApi.updateBudgetStatus(m[1], body.status);
+    if (m && method === 'PUT') return firestoreApi.updateBudgetStatus(m[1], body);
     m = endpoint.match(/^\/budgets\/([^/?]+)$/);
     if (m && method === 'GET') return firestoreApi.getBudget(m[1]);
     if (m && method === 'PUT') return firestoreApi.updateBudget(m[1], body);

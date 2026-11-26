@@ -3,8 +3,6 @@ import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 
 export default function Login() {
-  const [username, setUsername] = useState('');
-  const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const { login, user } = useAuth();
@@ -19,10 +17,10 @@ export default function Login() {
     setError('');
     setLoading(true);
     try {
-      await login(username, password);
+      await login('Moreira Direções');
       navigate('/');
     } catch (err) {
-      setError(err.message);
+      setError(err.message || 'Erro ao entrar no sistema');
     } finally {
       setLoading(false);
     }
@@ -43,40 +41,33 @@ export default function Login() {
       </video>
       <div className="login-video-overlay" />
 
-      <div className="login-card">
-        <img src="/logo.png" alt="Moreira Direções" className="login-logo" />
-        <p className="subtitle">Sistema de Gestão</p>
-        {import.meta.env.MODE === 'offline' && (
-          <p role="status">Demonstracao offline — dados somente neste computador, sem sincronizacao.</p>
-        )}
-        {error && <div className="login-error">{error}</div>}
+      <div className="login-card" style={{ maxWidth: 380, textAlign: 'center' }}>
+        <img src="/logo.png" alt="Moreira Direções" className="login-logo" style={{ maxWidth: 220, margin: '0 auto 10px' }} />
+        <p className="subtitle" style={{ fontSize: 15, color: 'var(--text-secondary, #8B8BA0)', marginBottom: 24 }}>
+          Sistema de Gestão
+        </p>
+
+        {error && <div className="login-error" style={{ marginBottom: 16 }}>{error}</div>}
+
         <form onSubmit={handleSubmit}>
-          <div className="form-group">
-            <label>{import.meta.env.MODE === 'offline' ? 'Usuário' : 'Seu nome'}</label>
-            <input
-              type="text"
-              value={username}
-              onChange={e => setUsername(e.target.value)}
-              placeholder={import.meta.env.MODE === 'offline' ? 'Digite seu usuário' : 'Digite seu nome'}
-              required
-              autoFocus
-              maxLength={80}
-            />
-          </div>
-          {import.meta.env.MODE === 'offline' && (
-            <div className="form-group">
-              <label>Senha</label>
-              <input
-                type="password"
-                value={password}
-                onChange={e => setPassword(e.target.value)}
-                placeholder="Digite sua senha"
-                required
-              />
-            </div>
-          )}
-          <button type="submit" className="btn btn-primary" disabled={loading}>
-            {loading ? 'Entrando...' : 'Entrar'}
+          <button
+            type="submit"
+            className="btn btn-primary"
+            disabled={loading}
+            style={{
+              width: '100%',
+              padding: '14px 20px',
+              fontSize: 16,
+              fontWeight: 700,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: 8,
+              boxShadow: '0 4px 16px rgba(245, 166, 35, 0.35)',
+              cursor: 'pointer',
+            }}
+          >
+            {loading ? 'Acessando...' : 'Entrar no Sistema'}
           </button>
         </form>
       </div>

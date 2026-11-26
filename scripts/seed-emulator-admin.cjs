@@ -34,6 +34,16 @@ async function seedAdmin() {
       createdAt: FieldValue.serverTimestamp(),
     }, { merge: true });
 
+  await getFirestore(app)
+    .doc('companies/moreira/security/finance')
+    .set({
+      salt: 'e7a9c4b1f2d80356a1c8e9b472d10f3a',
+      pinHash: '9c5f8eb32bf9c65c18869e6f5c3d892dba2ea040ab51e7e233902a8146221a2a',
+      algorithm: 'SHA-256',
+      timeoutSeconds: 180,
+      updatedAt: FieldValue.serverTimestamp(),
+    }, { merge: true });
+
   console.log(`Emulator admin ready: ${email} (${user.uid})`);
 }
 

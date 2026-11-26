@@ -21,7 +21,7 @@ export default function CatalogItemsEditor({ items, setItems, title = 'Itens do 
 
   const addItem = (defaultType = 'servico', openCatalog = false) => {
     const nextIndex = items.length;
-    setItems([...items, { description: '', type: defaultType, quantity: 1, unit_price: 0 }]);
+    setItems([...items, { description: '', type: defaultType, quantity: 1, unit_price: '' }]);
     if (openCatalog) {
       setActiveTab(defaultType);
       setOpenRowIndex(nextIndex);
@@ -47,7 +47,7 @@ export default function CatalogItemsEditor({ items, setItems, title = 'Itens do 
 
   const removeItem = (index) => {
     if (items.length === 1) {
-      setItems([{ description: '', type: 'servico', quantity: 1, unit_price: 0 }]);
+      setItems([{ description: '', type: 'servico', quantity: 1, unit_price: '' }]);
       return;
     }
     setItems(items.filter((_, i) => i !== index));
@@ -343,19 +343,32 @@ export default function CatalogItemsEditor({ items, setItems, title = 'Itens do 
               <input
                 type="number"
                 min="1"
-                value={item.quantity}
-                onChange={e => updateItem(i, 'quantity', Number(e.target.value))}
+                placeholder="1"
+                value={item.quantity === '' ? '' : item.quantity}
+                onChange={e => {
+                  const raw = e.target.value.replace(/^0+(?=\d)/, '');
+                  updateItem(i, 'quantity', raw === '' ? '' : Number(raw));
+                }}
+                onBlur={() => {
+                  if (!item.quantity || Number(item.quantity) < 1) {
+                    updateItem(i, 'quantity', 1);
+                  }
+                }}
               />
 
               <input
                 type="number"
                 min="0"
                 step="0.01"
-                value={item.unit_price}
-                onChange={e => updateItem(i, 'unit_price', Number(e.target.value))}
+                placeholder="0,00"
+                value={item.unit_price === 0 || item.unit_price === '' || item.unit_price == null ? '' : item.unit_price}
+                onChange={e => {
+                  const raw = e.target.value.replace(/^0+(?=\d)/, '');
+                  updateItem(i, 'unit_price', raw === '' ? '' : Number(raw));
+                }}
               />
 
-              <span className="item-total">{formatCurrency(item.quantity * item.unit_price)}</span>
+              <span className="item-total">{formatCurrency((Number(item.quantity) || 0) * (Number(item.unit_price) || 0))}</span>
 
               <button type="button" className="btn-remove-item" onClick={() => removeItem(i)} title="Remover item">
                 ✕

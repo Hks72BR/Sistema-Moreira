@@ -37,8 +37,8 @@ function formatPhone(phone, cell) {
   
   const cleanPhone = (num) => {
     if (!num) return '';
-    // Se tem 8 ou 9 dígitos sem DDD, assume DDD 16 (Ribeirão Preto / região da Moreira Direções)
-    if (num.length === 8 || num.length === 9) return `16${num}`;
+    // Se tem 8 ou 9 dígitos sem DDD, assume DDD 11 (São Paulo - SP, região da Moreira Direções)
+    if (num.length === 8 || num.length === 9) return `11${num}`;
     return num;
   };
 
@@ -83,6 +83,29 @@ function displayPlate(normPlate) {
 const clients = [];
 const clientMap = new Map();
 
+function resolveCity(bairroRaw) {
+  const bNorm = cleanString(bairroRaw)
+    .toUpperCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim();
+  if (
+    bNorm === 'EMBU GUACU' ||
+    bNorm === 'EMBU-GUACU' ||
+    bNorm === 'CENTRO EMBU GUACU' ||
+    bNorm === 'DA PAULISTINHA EMBU'
+  ) {
+    return 'Embu-Guaçu';
+  }
+  if (bNorm === 'ITAPECERICA DA SERRA') {
+    return 'Itapecerica da Serra';
+  }
+  if (bNorm === 'GUARULHOS') {
+    return 'Guarulhos';
+  }
+  return 'São Paulo';
+}
+
 // Cliente especial para veículos/OS sem proprietário cadastrado
 const clientZero = {
   id: 'cli_legacy_0',
@@ -95,7 +118,7 @@ const clientZero = {
   email: '',
   address: '',
   neighborhood: '',
-  city: 'Ribeirão Preto',
+  city: 'São Paulo',
   state: 'SP',
   zipCode: '',
   notes: 'Cadastro criado para vincular veículos e ordens de serviço históricas sem proprietário especificado no sistema anterior.',
@@ -112,6 +135,8 @@ proprietarios.forEach(p => {
   const rua = cleanString(p.Rua);
   const num = cleanString(p.Numero);
   const fullAddress = [rua, num].filter(Boolean).join(', ');
+  const bairro = cleanString(p.Bairro);
+  const city = resolveCity(bairro);
   const obs = cleanString(p.Obs);
   const rg = cleanString(p.RG);
   const notes = [obs, rg ? `RG: ${rg}` : ''].filter(Boolean).join(' | ');
@@ -126,8 +151,8 @@ proprietarios.forEach(p => {
     phone2,
     email: '',
     address: fullAddress,
-    neighborhood: cleanString(p.Bairro),
-    city: 'Ribeirão Preto',
+    neighborhood: bairro,
+    city,
     state: 'SP',
     zipCode: '',
     notes,
@@ -332,6 +357,14 @@ osGroupMap.forEach((g) => {
     client_phone: client.phone,
     clientCpfCnpj: client.cpfCnpj,
     client_cpf_cnpj: client.cpfCnpj,
+    clientAddress: client.address,
+    client_address: client.address,
+    clientNeighborhood: client.neighborhood,
+    client_neighborhood: client.neighborhood,
+    clientCity: client.city,
+    client_city: client.city,
+    clientState: client.state,
+    client_state: client.state,
     vehicleId: vehicle ? vehicle.id : '',
     vehicle_id: vehicle ? vehicle.id : '',
     plate: vehicle ? vehicle.plate : displayPlate(g.placa),

@@ -32,12 +32,8 @@ async function applyUpdateAndReload(registration) {
     if (registration?.waiting) {
       registration.waiting.postMessage({ type: 'SKIP_WAITING' });
     }
-    if ('caches' in window) {
-      const keys = await caches.keys();
-      await Promise.all(keys.map((k) => caches.delete(k)));
-    }
   } catch (e) {
-    console.warn('Limpando cache antigo para atualização:', e);
+    console.warn('Ativando nova versão do Service Worker:', e);
   }
   window.location.reload();
 }
@@ -47,7 +43,6 @@ function scheduleSafeReload(registration) {
     applyUpdateAndReload(registration);
     return;
   }
-  // Se o usuário estiver digitando num formulário no exato momento, aguardar sair do campo ou clicar no aviso
   if (!document.getElementById('moreira-update-toast')) {
     const banner = document.createElement('button');
     banner.id = 'moreira-update-toast';
@@ -80,6 +75,7 @@ if (
 ) {
   window.addEventListener('load', async () => {
     const serviceWorkerUrl = import.meta.env.PROD ? '/sw.js' : '/sw-dev.js';
+    const hadController = Boolean(navigator.serviceWorker.controller);
     let registration = null;
 
     try {
@@ -87,7 +83,7 @@ if (
         updateViaCache: 'none',
       });
 
-      if (registration.waiting) {
+      if (registration.waiting && hadController) {
         scheduleSafeReload(registration);
       }
 
@@ -95,7 +91,7 @@ if (
         const newWorker = registration.installing;
         if (!newWorker) return;
         newWorker.addEventListener('statechange', () => {
-          if (newWorker.state === 'installed' && navigator.serviceWorker.controller) {
+          if (newWorker.state === 'installed' && navigator.serviceWorker.controller && hadController) {
             scheduleSafeReload(registration);
           }
         });
@@ -105,7 +101,9 @@ if (
     }
 
     navigator.serviceWorker.addEventListener('controllerchange', () => {
-      scheduleSafeReload(registration);
+      if (hadController) {
+        scheduleSafeReload(registration);
+      }
     });
 
     const checkForNewVersion = async () => {
@@ -128,7 +126,6 @@ if (
       }
     };
 
-    // Verificar ao abrir, ao voltar para a aba e a cada 60 segundos
     checkForNewVersion();
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible') {

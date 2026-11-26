@@ -48,6 +48,11 @@ service cloud.firestore {
       match /invoices/{invoiceId} {
         allow read, create, update, delete: if isAuthenticated();
       }
+
+      match /security/{docId} {
+        allow read: if isAuthenticated();
+        allow write: if false;
+      }
     }
   }
 }

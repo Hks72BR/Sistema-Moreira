@@ -362,6 +362,22 @@ function renderHeaderHtml(company = {}, docType, code, dateLines = [], badgeText
   `;
 }
 
+export function formatClientAddress(data = {}) {
+  const parts = [];
+  const street = data.client_address || data.clientAddress || data.address || data.street || data.rua || data.logradouro;
+  if (street && String(street).trim()) parts.push(String(street).trim());
+  const neighborhood = data.client_neighborhood || data.clientNeighborhood || data.neighborhood || data.bairro;
+  if (neighborhood && String(neighborhood).trim()) parts.push(String(neighborhood).trim());
+  const city = data.client_city || data.clientCity || data.city || data.cidade;
+  const state = data.client_state || data.clientState || data.state || data.estado || data.uf;
+  if ((city && String(city).trim()) || (state && String(state).trim())) {
+    parts.push([city, state].filter(Boolean).map(s => String(s).trim()).join(' - '));
+  }
+  const zip = data.client_zip_code || data.client_zipCode || data.clientZipCode || data.zip_code || data.zipCode || data.cep;
+  if (zip && String(zip).trim()) parts.push(`CEP: ${String(zip).trim()}`);
+  return parts.filter(Boolean).join(', ');
+}
+
 // ═══════════════════════════════════════════════════════════════════════════
 // 1. IMPRESSÃO E PDF DE ORÇAMENTO
 // ═══════════════════════════════════════════════════════════════════════════
@@ -386,13 +402,16 @@ export function printBudget(budget, company = {}) {
     budget.valid_until ? `Validade: ${formatDateBR(budget.valid_until)}` : '',
   ].filter(Boolean);
 
+  const clientAddress = formatClientAddress(budget);
+
   const html = `
     ${renderHeaderHtml(company, 'Orçamento', budget.code, dateLines, budgetStatusLabels[budget.status] || budget.status)}
     <div class="grid-2">
       <div class="info-box gold">
         <div class="box-title">Dados do Cliente</div>
         <div class="info-line"><strong>Nome:</strong> ${escapeHtml(budget.client_name || '-')}</div>
-        <div class="info-line"><strong>WhatsApp/Tel:</strong> ${escapeHtml(budget.client_phone || '-')}</div>
+        <div class="info-line"><strong>Telefone / WhatsApp:</strong> ${escapeHtml(budget.client_phone || '-')}</div>
+        <div class="info-line"><strong>Endereço:</strong> ${escapeHtml(clientAddress || 'Não informado')}</div>
         ${budget.client_cpf_cnpj ? `<div class="info-line"><strong>CPF/CNPJ:</strong> ${escapeHtml(budget.client_cpf_cnpj)}</div>` : ''}
       </div>
       <div class="info-box blue">
@@ -449,18 +468,247 @@ export function printBudget(budget, company = {}) {
         : ''
     }
 
+    <div class="warranty-box" style="margin: 16px 0; padding: 13px 16px; background: #fffbeb; border: 2px solid #f59e0b; border-left: 6px solid #d97706; border-radius: 6px;">
+      <div style="font-weight: 800; color: #9a3412; font-size: 14px; text-transform: uppercase; letter-spacing: 0.03em; margin-bottom: 4px;">
+        🛡️ Termo de Garantia — Moreira Direção e Suspensão
+      </div>
+      <div style="font-size: 14px; font-weight: 600; color: #1c0a00; line-height: 1.45;">
+        Todos os serviços executados e peças aplicadas possuem <strong style="font-size: 15px; color: #b45309; text-decoration: underline;">GARANTIA DE 6 (SEIS) MESES</strong> a partir da data de entrega do veículo.
+      </div>
+    </div>
+
     <div class="signatures">
       <div class="sig-line">${escapeHtml(company.name || 'Moreira Direções')}</div>
       <div class="sig-line">${escapeHtml(budget.client_name || 'Assinatura do Cliente')}</div>
     </div>
 
     <div class="doc-footer">
-      <span>Orçamento sujeito à validade informada. Impresso em ${new Date().toLocaleString('pt-BR')}</span>
+      <span>Garantia de 6 meses em serviços e peças. Orçamento sujeito à validade informada. Impresso em ${new Date().toLocaleString('pt-BR')}</span>
       <span>Moreira Direções — Sistema de Gestão</span>
     </div>
   `;
 
   printHtmlDocument(`Orcamento_${budget.code}`, html);
+}
+
+export function downloadBudgetPDF(budget, company = {}) {
+  const doc = new jsPDF('p', 'mm', 'a4');
+  const pageW = doc.internal.pageSize.getWidth();
+  const pageH = doc.internal.pageSize.getHeight();
+  const margin = 15;
+
+  // Header
+  const headerH = 44;
+  doc.setFillColor(10, 10, 15);
+  doc.rect(0, 0, pageW, headerH, 'F');
+  doc.setFillColor(245, 166, 35);
+  doc.rect(0, headerH, pageW, 1.2, 'F');
+
+  try {
+    doc.addImage(LOGO_BASE64, 'PNG', margin, 4, 34, 34);
+  } catch {}
+
+  const textX = margin + 40;
+  doc.setTextColor(245, 166, 35);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(18);
+  doc.text(company.name || 'MOREIRA DIREÇÕES', textX, 16);
+
+  doc.setFontSize(8.5);
+  doc.setTextColor(43, 127, 255);
+  doc.setFont('helvetica', 'normal');
+  doc.text('Direção & Suspensão Automotiva', textX, 22);
+
+  doc.setFontSize(8);
+  doc.setTextColor(175, 180, 188);
+  const companyLine1 = [company.address, company.neighborhood, company.city, company.state].filter(Boolean).join(', ');
+  const companyLine2 = [company.phone && `WhatsApp: ${company.phone}`, company.cnpj && `CNPJ: ${company.cnpj}`].filter(Boolean).join('  |  ');
+  if (companyLine1) doc.text(companyLine1, textX, 28);
+  if (companyLine2) {
+    doc.text(companyLine2, textX, 34);
+    const url = getWhatsappUrl(company.phone);
+    if (url) doc.link(textX, 31, 45, 4, { url });
+  }
+
+  doc.setTextColor(245, 166, 35);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(13);
+  doc.text(budget.code || 'ORÇAMENTO', pageW - margin, 16, { align: 'right' });
+
+  doc.setFontSize(8);
+  doc.setTextColor(175, 180, 188);
+  doc.setFont('helvetica', 'normal');
+  doc.text(`Emissão: ${formatDateBR(budget.created_at)}`, pageW - margin, 23, { align: 'right' });
+  if (budget.valid_until) {
+    doc.text(`Validade: ${formatDateBR(budget.valid_until)}`, pageW - margin, 29, { align: 'right' });
+  }
+
+  let y = headerH + 9;
+  doc.setTextColor(25, 28, 32);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(15);
+  doc.text('ORÇAMENTO', pageW / 2, y, { align: 'center' });
+
+  y += 6;
+  const halfW = (pageW - margin * 2 - 6) / 2;
+  const boxH = 34;
+
+  const clientAddress = formatClientAddress(budget);
+
+  doc.setFillColor(252, 249, 242);
+  doc.roundedRect(margin, y, halfW, boxH, 2, 2, 'F');
+  doc.setFillColor(245, 166, 35);
+  doc.rect(margin, y, 2, boxH, 'F');
+  doc.setFontSize(7);
+  doc.setTextColor(180, 140, 40);
+  doc.text('DADOS DO CLIENTE', margin + 6, y + 5);
+  doc.setFontSize(10);
+  doc.setTextColor(25, 25, 25);
+  doc.text(budget.client_name || '-', margin + 6, y + 11);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.5);
+  doc.setTextColor(65, 70, 75);
+  doc.text(`Telefone: ${budget.client_phone || '-'}`, margin + 6, y + 17);
+  const addrText = clientAddress ? `Endereço: ${clientAddress}` : 'Endereço: Não informado';
+  const addrLines = doc.splitTextToSize(addrText, halfW - 12);
+  doc.text(addrLines.slice(0, 2), margin + 6, y + 23);
+  if (budget.client_cpf_cnpj) {
+    doc.text(`CPF/CNPJ: ${budget.client_cpf_cnpj}`, margin + 6, y + 29);
+  }
+
+  const vehX = margin + halfW + 6;
+  doc.setFillColor(242, 248, 255);
+  doc.roundedRect(vehX, y, halfW, boxH, 2, 2, 'F');
+  doc.setFillColor(43, 127, 255);
+  doc.rect(vehX, y, 2, boxH, 'F');
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(7);
+  doc.setTextColor(43, 100, 200);
+  doc.text('DADOS DO VEÍCULO', vehX + 6, y + 5);
+  doc.setFontSize(10);
+  doc.setTextColor(25, 25, 25);
+  doc.text(`${budget.make || ''} ${budget.model || ''} ${budget.year || ''}`.trim() || '-', vehX + 6, y + 11);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.5);
+  doc.setTextColor(65, 70, 75);
+  doc.text(`Placa: ${budget.plate || '-'}`, vehX + 6, y + 17);
+  doc.text(`Direção: ${steeringLabels[budget.steering_type] || budget.steering_type || '-'}`, vehX + 6, y + 23);
+  if (budget.color) doc.text(`Cor: ${budget.color}`, vehX + 6, y + 29);
+
+  y += boxH + 6;
+
+  const items = budget.items || [];
+  doc.autoTable({
+    startY: y,
+    margin: { left: margin, right: margin },
+    head: [['Descrição', 'Tipo', 'Qtd', 'Valor Unit.', 'Total']],
+    body: items.map((item) => [
+      item.description,
+      item.type === 'peca' ? 'Peça' : 'Serviço',
+      String(item.quantity),
+      formatBRL(item.unit_price),
+      formatBRL(item.total),
+    ]),
+    styles: { fontSize: 8.5, cellPadding: 4, textColor: [35, 35, 35] },
+    headStyles: { fillColor: [15, 18, 22], textColor: [245, 166, 35], fontStyle: 'bold' },
+    alternateRowStyles: { fillColor: [248, 249, 252] },
+    columnStyles: {
+      1: { cellWidth: 24, halign: 'center' },
+      2: { cellWidth: 16, halign: 'center' },
+      3: { cellWidth: 30, halign: 'right' },
+      4: { cellWidth: 32, halign: 'right', fontStyle: 'bold' },
+    },
+  });
+
+  y = doc.lastAutoTable.finalY + 6;
+  const totalsX = pageW - margin - 72;
+
+  if (budget.discount > 0) {
+    doc.setFontSize(9);
+    doc.setTextColor(100, 100, 110);
+    doc.text('Subtotal:', totalsX, y);
+    doc.text(formatBRL(budget.subtotal), pageW - margin, y, { align: 'right' });
+    y += 5;
+    doc.setTextColor(220, 50, 80);
+    doc.text('Desconto:', totalsX, y);
+    doc.text(`-${formatBRL(budget.discount)}`, pageW - margin, y, { align: 'right' });
+    y += 5;
+  }
+
+  doc.setFillColor(10, 10, 15);
+  doc.roundedRect(totalsX - 4, y, 76, 12, 2, 2, 'F');
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(11.5);
+  doc.setTextColor(245, 166, 35);
+  doc.text('TOTAL:', totalsX, y + 8);
+  doc.text(formatBRL(budget.total), pageW - margin, y + 8, { align: 'right' });
+
+  const sigY = pageH - 22;
+  const warH = 15;
+  const warY = sigY - warH - 7;
+  doc.setFillColor(255, 251, 235);
+  doc.setDrawColor(245, 158, 11);
+  doc.setLineWidth(0.5);
+  doc.roundedRect(margin, warY, pageW - margin * 2, warH, 2, 2, 'FD');
+  doc.setFillColor(217, 119, 6);
+  doc.rect(margin, warY, 3.5, warH, 'F');
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9.5);
+  doc.setTextColor(154, 52, 18);
+  doc.text('TERMO DE GARANTIA — MOREIRA DIREÇÃO E SUSPENSÃO', margin + 7, warY + 5.5);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10.5);
+  doc.setTextColor(25, 20, 15);
+  doc.text('Todos os serviços executados e peças aplicadas possuem GARANTIA DE 6 (SEIS) MESES.', margin + 7, warY + 11.8);
+
+  doc.setDrawColor(160, 165, 175);
+  doc.setLineWidth(0.4);
+  doc.line(margin + 8, sigY, margin + 78, sigY);
+  doc.line(pageW - margin - 78, sigY, pageW - margin - 8, sigY);
+  doc.setFontSize(8);
+  doc.setTextColor(95, 100, 110);
+  doc.setFont('helvetica', 'normal');
+  doc.text(company.name || 'Moreira Direções', margin + 43, sigY + 4, { align: 'center' });
+  doc.text(budget.client_name || 'Assinatura do Cliente', pageW - margin - 43, sigY + 4, { align: 'center' });
+
+  const filename = `${budget.code || 'Orcamento'}.pdf`;
+  const blob = doc.output('blob');
+  let file = null;
+  try {
+    file = new File([blob], filename, { type: 'application/pdf' });
+  } catch {}
+  doc.save(filename);
+  return { blob, file, filename };
+}
+
+export function buildBudgetWhatsappMessage(budget = {}) {
+  const clientName = (budget.client_name || 'Cliente').trim();
+  const vehicleDesc = [budget.make, budget.model, budget.year].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
+  const plateDesc = budget.plate ? ` (Placa: ${budget.plate.trim().toUpperCase()})` : '';
+  const items = budget.items || [];
+  const itemsLines = items
+    .slice(0, 8)
+    .map((i) => `• ${i.description}${i.quantity > 1 ? ` (${i.quantity}x)` : ''} — ${formatBRL(i.total)}`)
+    .join('\n');
+  const moreCount = items.length > 8 ? `\n• ...e mais ${items.length - 8} item(ns) no PDF` : '';
+
+  return [
+    `Olá, *${clientName}*! 👋`,
+    '',
+    `Segue em anexo o arquivo PDF com o seu *Orçamento ${budget.code || ''}* detalhado.`,
+    '',
+    `📄 *Resumo do que contém no arquivo:*`,
+    vehicleDesc ? `🚗 *Veículo:* ${vehicleDesc}${plateDesc}` : '',
+    itemsLines ? `${itemsLines}${moreCount}` : '',
+    budget.discount > 0 ? `🏷️ *Desconto:* -${formatBRL(budget.discount)}` : '',
+    `💰 *Valor Total:* *${formatBRL(budget.total || 0)}*`,
+    budget.payment_label ? `💳 *Forma de Pagamento:* ${budget.payment_label}` : '',
+    `🛡️ *Garantia:* 6 meses em serviços e peças`,
+    '',
+    `Agradecemos pela preferência e por confiar na *MOREIRA DIREÇÃO E SUSPENSÃO*! 🤝🔧`,
+  ]
+    .filter((line, idx, arr) => line !== '' || (idx > 0 && arr[idx - 1] !== ''))
+    .join('\n');
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -491,56 +739,28 @@ export function printServiceOrder(order, company = {}) {
     .join('');
 
   const dateLines = [
-    `Abertura: ${formatDateBR(order.created_at, true)}`,
-    order.completed_at ? `Conclusão: ${formatDateBR(order.completed_at, true)}` : '',
-    order.delivered_at ? `Entrega: ${formatDateBR(order.delivered_at, true)}` : '',
-  ].filter(Boolean);
+    `Data: ${formatDateBR(order.completed_at || order.created_at)}`,
+  ];
+
+  const clientAddress = formatClientAddress(order);
 
   const html = `
-    ${renderHeaderHtml(company, 'Ordem de Serviço', order.code, dateLines, osStatusLabels[order.status] || order.status)}
+    ${renderHeaderHtml(company, 'Ordem de Serviço', order.code, dateLines)}
     <div class="grid-2">
       <div class="info-box gold">
-        <div class="box-title">Cliente &amp; Atendimento</div>
+        <div class="box-title">Dados do Cliente</div>
         <div class="info-line"><strong>Cliente:</strong> ${escapeHtml(order.client_name || '-')}</div>
-        <div class="info-line"><strong>WhatsApp/Tel:</strong> ${escapeHtml(order.client_phone || '-')}</div>
-        <div class="info-line"><strong>Responsável Técnico:</strong> ${escapeHtml(order.assigned_to_name || order.assigned_name || 'Não atribuído')}</div>
-        ${order.budget_code ? `<div class="info-line"><strong>Orçamento Origem:</strong> ${escapeHtml(order.budget_code)}</div>` : ''}
+        <div class="info-line"><strong>Telefone / WhatsApp:</strong> ${escapeHtml(order.client_phone || '-')}</div>
+        <div class="info-line"><strong>Endereço:</strong> ${escapeHtml(clientAddress || 'Não informado')}</div>
+        ${order.client_cpf_cnpj ? `<div class="info-line"><strong>CPF/CNPJ:</strong> ${escapeHtml(order.client_cpf_cnpj)}</div>` : ''}
       </div>
       <div class="info-box blue">
-        <div class="box-title">Veículo &amp; Quilometragem</div>
+        <div class="box-title">Dados do Veículo</div>
         <div class="info-line"><strong>Veículo:</strong> ${escapeHtml(`${order.make || ''} ${order.model || ''} ${order.year || ''}`.trim() || '-')}</div>
         <div class="info-line"><strong>Placa:</strong> ${escapeHtml(order.plate || '-')} ${order.color ? `| <strong>Cor:</strong> ${escapeHtml(order.color)}` : ''}</div>
         <div class="info-line"><strong>Direção:</strong> ${escapeHtml(steeringLabels[order.steering_type] || order.steering_type || '-')}</div>
-        <div class="info-line"><strong>KM Entrada:</strong> ${escapeHtml(order.km_entry || '-')} | <strong>KM Saída:</strong> ${escapeHtml(order.km_exit || '-')}</div>
       </div>
     </div>
-
-    ${
-      order.diagnosis
-        ? `<div class="section-block">
-            <h4>Diagnóstico / Queixa Relatada</h4>
-            <p>${escapeHtml(order.diagnosis)}</p>
-          </div>`
-        : ''
-    }
-
-    ${
-      order.services_performed
-        ? `<div class="section-block">
-            <h4>Serviços Executados</h4>
-            <p>${escapeHtml(order.services_performed)}</p>
-          </div>`
-        : ''
-    }
-
-    ${
-      order.parts_used
-        ? `<div class="section-block">
-            <h4>Peças Aplicadas</h4>
-            <p>${escapeHtml(order.parts_used)}</p>
-          </div>`
-        : ''
-    }
 
     <table>
       <thead>
@@ -574,22 +794,22 @@ export function printServiceOrder(order, company = {}) {
       </div>
     </div>
 
-    ${
-      order.notes
-        ? `<div class="section-block">
-            <h4>Observações Gerais</h4>
-            <p>${escapeHtml(order.notes)}</p>
-          </div>`
-        : ''
-    }
+    <div class="warranty-box" style="margin: 16px 0; padding: 13px 16px; background: #fffbeb; border: 2px solid #f59e0b; border-left: 6px solid #d97706; border-radius: 6px;">
+      <div style="font-weight: 800; color: #9a3412; font-size: 14px; text-transform: uppercase; letter-spacing: 0.03em; margin-bottom: 4px;">
+        🛡️ Termo de Garantia — Moreira Direção e Suspensão
+      </div>
+      <div style="font-size: 14px; font-weight: 600; color: #1c0a00; line-height: 1.45;">
+        Todos os serviços executados e peças aplicadas possuem <strong style="font-size: 15px; color: #b45309; text-decoration: underline;">GARANTIA DE 6 (SEIS) MESES</strong> a partir da data de conclusão do serviço.
+      </div>
+    </div>
 
     <div class="signatures">
-      <div class="sig-line">${escapeHtml(company.name || 'Moreira Direções')} — Responsável</div>
+      <div class="sig-line">${escapeHtml(company.name || 'Moreira Direções')}</div>
       <div class="sig-line">${escapeHtml(order.client_name || 'Cliente')} — Recebi o veículo em perfeitas condições</div>
     </div>
 
     <div class="doc-footer">
-      <span>Documento ${escapeHtml(order.code)} impresso em ${new Date().toLocaleString('pt-BR')}</span>
+      <span>Garantia de 6 meses em serviços e peças. Documento ${escapeHtml(order.code)} impresso em ${new Date().toLocaleString('pt-BR')}</span>
       <span>Moreira Direções — Sistema de Gestão</span>
     </div>
   `;
@@ -644,8 +864,7 @@ export function downloadServiceOrderPDF(order, company = {}) {
   doc.setFontSize(8);
   doc.setTextColor(175, 180, 188);
   doc.setFont('helvetica', 'normal');
-  doc.text(`Abertura: ${formatDateBR(order.created_at)}`, pageW - margin, 23, { align: 'right' });
-  doc.text(`Status: ${(osStatusLabels[order.status] || order.status || '').toUpperCase()}`, pageW - margin, 29, { align: 'right' });
+  doc.text(`Data: ${formatDateBR(order.completed_at || order.created_at)}`, pageW - margin, 24, { align: 'right' });
 
   let y = headerH + 9;
   doc.setTextColor(25, 28, 32);
@@ -657,22 +876,25 @@ export function downloadServiceOrderPDF(order, company = {}) {
   const halfW = (pageW - margin * 2 - 6) / 2;
   const boxH = 32;
 
+  const clientAddress = formatClientAddress(order);
+
   doc.setFillColor(252, 249, 242);
   doc.roundedRect(margin, y, halfW, boxH, 2, 2, 'F');
   doc.setFillColor(245, 166, 35);
   doc.rect(margin, y, 2, boxH, 'F');
   doc.setFontSize(7);
   doc.setTextColor(180, 140, 40);
-  doc.text('CLIENTE E ATENDIMENTO', margin + 6, y + 5);
+  doc.text('DADOS DO CLIENTE', margin + 6, y + 5);
   doc.setFontSize(10);
   doc.setTextColor(25, 25, 25);
   doc.text(order.client_name || '-', margin + 6, y + 11);
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8.5);
   doc.setTextColor(65, 70, 75);
-  doc.text(`WhatsApp: ${order.client_phone || '-'}`, margin + 6, y + 17);
-  doc.text(`Responsável: ${order.assigned_to_name || order.assigned_name || 'Não atribuído'}`, margin + 6, y + 23);
-  if (order.budget_code) doc.text(`Orçamento: ${order.budget_code}`, margin + 6, y + 29);
+  doc.text(`Telefone: ${order.client_phone || '-'}`, margin + 6, y + 17);
+  const addrText = clientAddress ? `Endereço: ${clientAddress}` : 'Endereço: Não informado';
+  const addrLines = doc.splitTextToSize(addrText, halfW - 12);
+  doc.text(addrLines.slice(0, 2), margin + 6, y + 23);
 
   const vehX = margin + halfW + 6;
   doc.setFillColor(242, 248, 255);
@@ -682,37 +904,18 @@ export function downloadServiceOrderPDF(order, company = {}) {
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(7);
   doc.setTextColor(43, 100, 200);
-  doc.text('VEÍCULO', vehX + 6, y + 5);
+  doc.text('DADOS DO VEÍCULO', vehX + 6, y + 5);
   doc.setFontSize(10);
   doc.setTextColor(25, 25, 25);
   doc.text(`${order.make || ''} ${order.model || ''} ${order.year || ''}`.trim() || '-', vehX + 6, y + 11);
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8.5);
   doc.setTextColor(65, 70, 75);
-  doc.text(`Placa: ${order.plate || '-'}   |   Direção: ${steeringLabels[order.steering_type] || order.steering_type || '-'}`, vehX + 6, y + 17);
-  doc.text(`KM Entrada: ${order.km_entry || '-'}   |   KM Saída: ${order.km_exit || '-'}`, vehX + 6, y + 23);
+  doc.text(`Placa: ${order.plate || '-'}`, vehX + 6, y + 17);
+  doc.text(`Direção: ${steeringLabels[order.steering_type] || order.steering_type || '-'}`, vehX + 6, y + 23);
   if (order.color) doc.text(`Cor: ${order.color}`, vehX + 6, y + 29);
 
   y += boxH + 6;
-
-  const addSection = (label, content) => {
-    if (!content) return;
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(8.5);
-    doc.setTextColor(40, 45, 50);
-    doc.text(label, margin, y);
-    y += 4;
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(8.5);
-    doc.setTextColor(65, 70, 75);
-    const lines = doc.splitTextToSize(String(content), pageW - margin * 2);
-    doc.text(lines, margin, y);
-    y += lines.length * 4 + 3;
-  };
-
-  addSection('DIAGNÓSTICO:', order.diagnosis);
-  addSection('SERVIÇOS REALIZADOS:', order.services_performed);
-  addSection('PEÇAS UTILIZADAS:', order.parts_used);
 
   const items = order.items || [];
   const itemsTotal = items.reduce((sum, i) => sum + (Number(i.total) || 0), 0);
@@ -749,7 +952,24 @@ export function downloadServiceOrderPDF(order, company = {}) {
   doc.text('TOTAL:', totalsX, y + 8);
   doc.text(formatBRL(itemsTotal), pageW - margin, y + 8, { align: 'right' });
 
-  const sigY = pageH - 28;
+  const sigY = pageH - 22;
+  const warH = 15;
+  const warY = sigY - warH - 7;
+  doc.setFillColor(255, 251, 235);
+  doc.setDrawColor(245, 158, 11);
+  doc.setLineWidth(0.5);
+  doc.roundedRect(margin, warY, pageW - margin * 2, warH, 2, 2, 'FD');
+  doc.setFillColor(217, 119, 6);
+  doc.rect(margin, warY, 3.5, warH, 'F');
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9.5);
+  doc.setTextColor(154, 52, 18);
+  doc.text('TERMO DE GARANTIA — MOREIRA DIREÇÃO E SUSPENSÃO', margin + 7, warY + 5.5);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10.5);
+  doc.setTextColor(25, 20, 15);
+  doc.text('Todos os serviços executados e peças aplicadas possuem GARANTIA DE 6 (SEIS) MESES.', margin + 7, warY + 11.8);
+
   doc.setDrawColor(160, 165, 175);
   doc.setLineWidth(0.4);
   doc.line(margin + 8, sigY, margin + 78, sigY);
@@ -757,10 +977,55 @@ export function downloadServiceOrderPDF(order, company = {}) {
   doc.setFontSize(8);
   doc.setTextColor(95, 100, 110);
   doc.setFont('helvetica', 'normal');
-  doc.text(company.name || 'Moreira Direções', margin + 43, sigY + 5, { align: 'center' });
-  doc.text(order.client_name || 'Assinatura do Cliente', pageW - margin - 43, sigY + 5, { align: 'center' });
+  doc.text(company.name || 'Moreira Direções', margin + 43, sigY + 4, { align: 'center' });
+  doc.text(order.client_name || 'Assinatura do Cliente', pageW - margin - 43, sigY + 4, { align: 'center' });
 
-  doc.save(`${order.code || 'OS'}.pdf`);
+  const filename = `${order.code || 'OS'}.pdf`;
+  const blob = doc.output('blob');
+  let file = null;
+  try {
+    file = new File([blob], filename, { type: 'application/pdf' });
+  } catch {}
+  doc.save(filename);
+  return { blob, file, filename };
+}
+
+export function buildServiceOrderWhatsappMessage(order = {}) {
+  const clientName = (order.client_name || 'Cliente').trim();
+  const vehicleDesc = [order.make, order.model, order.year].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
+  const plateDesc = order.plate ? ` (Placa: ${order.plate.trim().toUpperCase()})` : '';
+  const items = order.items || [];
+  const itemsTotal = items.reduce((sum, i) => sum + (Number(i.total) || 0), 0) || Number(order.total) || 0;
+
+  let itemsLines = '';
+  if (items.length > 0) {
+    itemsLines = items
+      .slice(0, 8)
+      .map((i) => `• ${i.description}${i.quantity > 1 ? ` (${i.quantity}x)` : ''} — ${formatBRL(i.total)}`)
+      .join('\n');
+    if (items.length > 8) {
+      itemsLines += `\n• ...e mais ${items.length - 8} item(ns) no PDF`;
+    }
+  } else if (order.services_performed) {
+    itemsLines = order.services_performed.trim();
+  }
+
+  return [
+    `Olá, *${clientName}*! 👋`,
+    '',
+    `Segue em anexo o comprovante em PDF da sua *Ordem de Serviço ${order.code || ''}*.`,
+    '',
+    `📄 *Resumo do que contém no arquivo:*`,
+    vehicleDesc ? `🚗 *Veículo:* ${vehicleDesc}${plateDesc}` : '',
+    itemsLines ? `${itemsLines}` : '',
+    `💰 *Valor Total:* *${formatBRL(itemsTotal)}*`,
+    order.payment_label ? `💳 *Forma de Pagamento:* ${order.payment_label}` : '',
+    `🛡️ *Garantia:* 6 meses em serviços e peças`,
+    '',
+    `Agradecemos pela preferência e por confiar na *MOREIRA DIREÇÃO E SUSPENSÃO*! 🤝🔧`,
+  ]
+    .filter((line, idx, arr) => line !== '' || (idx > 0 && arr[idx - 1] !== ''))
+    .join('\n');
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -777,7 +1042,6 @@ export function printFinancialReport(report, periodLabel, company = {}) {
         <td>${formatDateBR(o.created_at)}</td>
         <td>${escapeHtml(o.client_name || '-')}</td>
         <td>${escapeHtml(`${o.make || ''} ${o.model || ''}`.trim())} ${o.plate ? `(${escapeHtml(o.plate)})` : ''}</td>
-        <td>${escapeHtml(o.assigned_name || o.assigned_to_name || '-')}</td>
         <td class="text-center">${escapeHtml(osStatusLabels[o.status] || o.status)}</td>
         <td class="text-right">${formatBRL(o.service_total || 0)}</td>
         <td class="text-right">${formatBRL(o.parts_total || 0)}</td>
@@ -838,6 +1102,15 @@ export function printFinancialReport(report, periodLabel, company = {}) {
       <p>Total de Orçamentos: ${bs.total_count || 0}  |  Aprovados: ${bs.approved_count || 0} (${formatBRL(bs.approved_total || 0)})  |  Pendentes: ${bs.pending_count || 0} (${formatBRL(bs.pending_total || 0)})  |  Recusados: ${bs.rejected_count || 0} (${formatBRL(bs.rejected_total || 0)})  |  Descontos Concedidos: ${formatBRL(bs.discount_total || 0)}  |  Conversão: ${bs.conversion_rate || 0}%</p>
     </div>
 
+    ${
+      report.byPaymentMethod?.length
+        ? `<div class="section-block" style="margin-bottom: 14px;">
+            <h4>Receita por Forma de Pagamento (${report.topPaymentMethod ? `Mais Efetuada: ${escapeHtml(report.topPaymentMethod.label)}` : ''})</h4>
+            <p>${report.byPaymentMethod.map((pm) => `<strong>${escapeHtml(pm.label)}:</strong> ${formatBRL(pm.revenue)} (${pm.count}x • ${pm.percentage}%)`).join('  |  ')}</p>
+          </div>`
+        : ''
+    }
+
     <h4 style="margin: 8px 0 6px; font-size: 12px; text-transform: uppercase;">Detalhamento Financeiro por Ordem de Serviço (${orders.length})</h4>
     <table>
       <thead>
@@ -846,7 +1119,6 @@ export function printFinancialReport(report, periodLabel, company = {}) {
           <th>Data</th>
           <th>Cliente</th>
           <th>Veículo / Placa</th>
-          <th>Responsável</th>
           <th class="text-center">Status</th>
           <th class="text-right">Serviços</th>
           <th class="text-right">Peças</th>
@@ -854,7 +1126,7 @@ export function printFinancialReport(report, periodLabel, company = {}) {
         </tr>
       </thead>
       <tbody>
-        ${ordersRows || '<tr><td colspan="9" class="text-center">Nenhuma Ordem de Serviço registrada no período</td></tr>'}
+        ${ordersRows || '<tr><td colspan="8" class="text-center">Nenhuma Ordem de Serviço registrada no período</td></tr>'}
       </tbody>
     </table>
 

@@ -1,21 +1,28 @@
 import { useState, useEffect } from 'react';
-import { useParams, Link, useNavigate } from 'react-router-dom';
+import { useParams, Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import Icon from '../components/Icon';
-import WhatsappLink, { getWhatsappUrl } from '../components/WhatsappLink';
-import jsPDF from 'jspdf';
-import 'jspdf-autotable';
-import { LOGO_BASE64 } from '../logoBase64';
-import { printBudget } from '../lib/printer';
+import WhatsappLink from '../components/WhatsappLink';
+import WhatsappReceiptModal from '../components/WhatsappReceiptModal';
+import { printBudget, downloadBudgetPDF } from '../lib/printer';
+import { formatPaymentLabel } from '../lib/firestore';
 import CatalogItemsEditor from '../components/CatalogItemsEditor';
 
 const statusLabels = { pendente: 'Pendente', aprovado: 'Aprovado', recusado: 'Recusado', expirado: 'Expirado' };
 const steeringLabels = { hidraulica: 'Hidráulica', eletrica: 'Elétrica', eletrohidraulica: 'Eletro-hidráulica', mecanica: 'Mecânica' };
 
+const PAYMENT_OPTIONS = [
+  { key: 'pix', label: 'PIX', icon: '⚡', desc: 'Transferência instantânea' },
+  { key: 'debito', label: 'Cartão de Débito', icon: '💳', desc: 'Pagamento à vista no débito' },
+  { key: 'credito', label: 'Cartão de Crédito', icon: '💳', desc: 'À vista (1x) ou parcelado (até 12x)' },
+  { key: 'dinheiro', label: 'Dinheiro', icon: '💵', desc: 'Pagamento em espécie' },
+];
+
 export default function BudgetDetail() {
   const { id } = useParams();
   const { api, dataVersion } = useAuth();
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [budget, setBudget] = useState(null);
   const [loading, setLoading] = useState(true);
   const [company, setCompany] = useState({});
@@ -26,295 +33,106 @@ export default function BudgetDetail() {
   const [editDiscount, setEditDiscount] = useState(0);
   const [editValidUntil, setEditValidUntil] = useState('');
   const [editNotes, setEditNotes] = useState('');
+  const [showWhatsappModal, setShowWhatsappModal] = useState(false);
+  const [whatsappModalTitle, setWhatsappModalTitle] = useState('');
 
-  const loadBudget = () => {
-    api(`/budgets/${id}`).then(data => { setBudget(data); setLoading(false); }).catch(() => setLoading(false));
+  // Modal de Aprovação e Seleção de Forma de Pagamento
+  const [showApproveModal, setShowApproveModal] = useState(false);
+  const [approving, setApproving] = useState(false);
+  const [paymentMethod, setPaymentMethod] = useState('pix');
+  const [creditInstallments, setCreditInstallments] = useState(1);
+
+  const loadBudget = (openPromptAfterLoad = false, promptTitle = '') => {
+    api(`/budgets/${id}`).then(async (data) => {
+      const cId = data?.client_id || data?.clientId;
+      if (data && cId && (!data.client_address || !data.client_neighborhood || !data.client_city)) {
+        try {
+          const client = await api(`/clients/${cId}?basic=true`);
+          if (client) {
+            data.client_address = (data.client_address && data.client_address.trim()) || client.address || client.rua || '';
+            data.client_neighborhood = (data.client_neighborhood && data.client_neighborhood.trim()) || client.neighborhood || client.bairro || '';
+            data.client_city = (data.client_city && data.client_city.trim()) || client.city || client.cidade || '';
+            data.client_state = (data.client_state && data.client_state.trim()) || client.state || client.estado || client.uf || '';
+            data.client_zip_code = (data.client_zip_code && data.client_zip_code.trim()) || client.zipCode || client.zip_code || client.cep || '';
+            data.client_phone = (data.client_phone && data.client_phone.trim()) || client.phone || client.phone2 || client.telefone || '';
+            data.client_cpf_cnpj = (data.client_cpf_cnpj && data.client_cpf_cnpj.trim()) || client.cpfCnpj || client.cpf || '';
+          }
+        } catch (e) {
+          // ignore
+        }
+      }
+      setBudget(data);
+      setLoading(false);
+      if (openPromptAfterLoad && data) {
+        setWhatsappModalTitle(promptTitle || `Orçamento ${data.code} Finalizado!`);
+        setShowWhatsappModal(true);
+      }
+    }).catch(() => setLoading(false));
   };
 
   useEffect(() => {
-    loadBudget();
+    const shouldPrompt = searchParams.get('promptWhatsapp') === '1';
+    if (shouldPrompt) {
+      const nextParams = new URLSearchParams(searchParams);
+      nextParams.delete('promptWhatsapp');
+      setSearchParams(nextParams, { replace: true });
+    }
+    loadBudget(shouldPrompt);
     api('/settings').then(data => setCompany(data)).catch(() => {});
   }, [id, dataVersion]);
 
   const formatCurrency = (v) => new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(v || 0);
 
   const generatePDF = () => {
-    const doc = new jsPDF('p', 'mm', 'a4');
-    const pageW = doc.internal.pageSize.getWidth();
-    const pageH = doc.internal.pageSize.getHeight();
-    const margin = 15;
-    let y = 0;
+    downloadBudgetPDF(budget, company);
+  };
 
-    // ═══ HEADER BAR (dark with gold accent) ═══
-    const headerH = 48;
-    doc.setFillColor(10, 10, 15);
-    doc.rect(0, 0, pageW, headerH, 'F');
+  const openApprovalPaymentModal = () => {
+    setPaymentMethod(budget?.payment_method || 'pix');
+    setCreditInstallments(Number(budget?.payment_installments) || 1);
+    setShowApproveModal(true);
+  };
 
-    // Gold accent line at bottom of header
-    doc.setFillColor(245, 166, 35);
-    doc.rect(0, headerH, pageW, 1.2, 'F');
-
-    // Blue accent line below gold
-    doc.setFillColor(43, 127, 255);
-    doc.rect(0, headerH + 1.2, pageW, 0.6, 'F');
-
-    // Logo
+  const confirmApproveWithPayment = async (e) => {
+    if (e) e.preventDefault();
+    if (approving) return;
+    setApproving(true);
     try {
-      doc.addImage(LOGO_BASE64, 'PNG', margin, 5, 38, 38);
-    } catch (e) { /* logo not available */ }
-
-    // Company name and info (next to logo)
-    const textX = margin + 44;
-    doc.setTextColor(245, 166, 35);
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(20);
-    doc.text('MOREIRA', textX, 18);
-
-    doc.setFontSize(9);
-    doc.setTextColor(43, 127, 255);
-    doc.setFont('helvetica', 'normal');
-    doc.text('Direção & Suspensão', textX, 24);
-
-    doc.setFontSize(8);
-    doc.setTextColor(160, 160, 170);
-    const companyLine1 = [company.address, company.neighborhood, company.city, company.state].filter(Boolean).join(', ');
-    const companyLine2 = [company.phone && `WhatsApp: ${company.phone}`, company.email].filter(Boolean).join('  |  ');
-    const companyLine3 = company.cnpj ? `CNPJ: ${company.cnpj}` : '';
-    if (companyLine1) doc.text(companyLine1, textX, 30);
-    if (companyLine2) {
-      doc.text(companyLine2, textX, 35);
-      const companyPhoneUrl = getWhatsappUrl(company.phone);
-      if (companyPhoneUrl) {
-        const companyPhoneText = `WhatsApp: ${company.phone}`;
-        doc.link(textX, 32, doc.getTextWidth(companyPhoneText), 4, { url: companyPhoneUrl });
-      }
+      const installments = paymentMethod === 'credito' ? Math.max(1, Number(creditInstallments) || 1) : 1;
+      const paymentLabel = formatPaymentLabel(paymentMethod, installments);
+      await api(`/budgets/${id}/status`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          status: 'aprovado',
+          payment_method: paymentMethod,
+          payment_installments: installments,
+          payment_label: paymentLabel,
+        }),
+      });
+      const updated = {
+        ...budget,
+        status: 'aprovado',
+        payment_method: paymentMethod,
+        payment_installments: installments,
+        payment_label: paymentLabel,
+      };
+      setBudget(updated);
+      setShowApproveModal(false);
+      setWhatsappModalTitle(`Orçamento ${budget.code} Aprovado e Pago (${paymentLabel})!`);
+      setShowWhatsappModal(true);
+    } catch (err) {
+      alert(err.message);
+    } finally {
+      setApproving(false);
     }
-    if (companyLine3) doc.text(companyLine3, textX, 40);
-
-    // Budget code on the right side of header
-    doc.setTextColor(245, 166, 35);
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(13);
-    doc.text(budget.code, pageW - margin, 18, { align: 'right' });
-
-    doc.setFontSize(8);
-    doc.setTextColor(160, 160, 170);
-    doc.setFont('helvetica', 'normal');
-    doc.text(`Emissão: ${new Date(budget.created_at).toLocaleDateString('pt-BR')}`, pageW - margin, 25, { align: 'right' });
-    if (budget.valid_until) {
-      doc.text(`Validade: ${new Date(budget.valid_until).toLocaleDateString('pt-BR')}`, pageW - margin, 31, { align: 'right' });
-    }
-
-    // Status badge area
-    const statusText = (statusLabels[budget.status] || budget.status).toUpperCase();
-    const stColors = {
-      aprovado: { bg: [0, 180, 120], text: [255, 255, 255] },
-      recusado: { bg: [220, 50, 80], text: [255, 255, 255] },
-      pendente: { bg: [200, 160, 0], text: [255, 255, 255] },
-      expirado: { bg: [120, 120, 130], text: [255, 255, 255] },
-    };
-    const sc = stColors[budget.status] || stColors.pendente;
-    const badgeW = doc.getTextWidth(statusText) + 10;
-    doc.setFillColor(...sc.bg);
-    doc.roundedRect(pageW - margin - badgeW, 34, badgeW, 7, 2, 2, 'F');
-    doc.setTextColor(...sc.text);
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(7);
-    doc.text(statusText, pageW - margin - badgeW / 2, 38.5, { align: 'center' });
-
-    // ═══ TITLE ═══
-    y = headerH + 8;
-    doc.setTextColor(30, 30, 35);
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(18);
-    doc.text('ORÇAMENTO', pageW / 2, y, { align: 'center' });
-
-    // ═══ CLIENT & VEHICLE INFO ═══
-    y += 10;
-
-    // Gold left border box for client
-    const boxH = 34;
-    const halfW = (pageW - margin * 2 - 6) / 2;
-
-    // Client box
-    doc.setFillColor(252, 249, 242);
-    doc.roundedRect(margin, y, halfW, boxH, 2, 2, 'F');
-    doc.setFillColor(245, 166, 35);
-    doc.rect(margin, y, 2, boxH, 'F');
-
-    doc.setTextColor(180, 140, 40);
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(7);
-    doc.text('CLIENTE', margin + 8, y + 5);
-
-    doc.setTextColor(30, 30, 30);
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(11);
-    doc.text(budget.client_name || '-', margin + 8, y + 12);
-
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(9);
-    doc.setTextColor(70, 70, 80);
-    const clientPhoneText = `WhatsApp: ${budget.client_phone || '-'}`;
-    doc.text(clientPhoneText, margin + 8, y + 19);
-    const clientPhoneUrl = getWhatsappUrl(budget.client_phone);
-    if (clientPhoneUrl) doc.link(margin + 8, y + 15, doc.getTextWidth(clientPhoneText), 5, { url: clientPhoneUrl });
-    if (budget.client_cpf_cnpj) {
-      doc.text(`CPF/CNPJ: ${budget.client_cpf_cnpj}`, margin + 8, y + 25);
-    }
-
-    // Vehicle box (blue accent)
-    const vehX = margin + halfW + 6;
-    doc.setFillColor(242, 248, 255);
-    doc.roundedRect(vehX, y, halfW, boxH, 2, 2, 'F');
-    doc.setFillColor(43, 127, 255);
-    doc.rect(vehX, y, 2, boxH, 'F');
-
-    doc.setTextColor(43, 100, 200);
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(7);
-    doc.text('VEÍCULO', vehX + 8, y + 5);
-
-    doc.setTextColor(30, 30, 30);
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(11);
-    doc.text(`${budget.make || ''} ${budget.model || ''} ${budget.year || ''}`.trim() || '-', vehX + 8, y + 12);
-
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(9);
-    doc.setTextColor(70, 70, 80);
-    doc.text(`Placa: ${budget.plate || '-'}`, vehX + 8, y + 19);
-    doc.text(`Direção: ${steeringLabels[budget.steering_type] || budget.steering_type || '-'}`, vehX + 8, y + 25);
-    if (budget.color) {
-      doc.text(`Cor: ${budget.color}`, vehX + 8, y + 31);
-    }
-
-    // ═══ ITEMS TABLE ═══
-    y += boxH + 8;
-    const items = budget.items || [];
-    const tableBody = items.map(item => [
-      item.description,
-      item.type === 'peca' ? 'Peça' : 'Serviço',
-      String(item.quantity),
-      formatCurrency(item.unit_price),
-      formatCurrency(item.total)
-    ]);
-
-    doc.autoTable({
-      startY: y,
-      margin: { left: margin, right: margin },
-      head: [['Descrição', 'Tipo', 'Qtd', 'Valor Unit.', 'Total']],
-      body: tableBody,
-      styles: {
-        fontSize: 9,
-        cellPadding: 5,
-        lineColor: [220, 220, 225],
-        lineWidth: 0.3,
-        textColor: [40, 40, 40],
-      },
-      headStyles: {
-        fillColor: [10, 10, 15],
-        textColor: [245, 166, 35],
-        fontStyle: 'bold',
-        fontSize: 9,
-      },
-      alternateRowStyles: {
-        fillColor: [248, 249, 252],
-      },
-      columnStyles: {
-        0: { cellWidth: 'auto' },
-        1: { cellWidth: 25, halign: 'center' },
-        2: { cellWidth: 18, halign: 'center' },
-        3: { cellWidth: 32, halign: 'right' },
-        4: { cellWidth: 32, halign: 'right', fontStyle: 'bold' },
-      },
-    });
-
-    // ═══ TOTALS ═══
-    y = doc.lastAutoTable.finalY + 6;
-    const totalsX = pageW - margin - 70;
-
-    // Subtotal
-    doc.setFontSize(10);
-    doc.setFont('helvetica', 'normal');
-    doc.setTextColor(100, 100, 110);
-    doc.text('Subtotal:', totalsX, y + 6);
-    doc.setTextColor(40, 40, 40);
-    doc.text(formatCurrency(budget.subtotal), pageW - margin, y + 6, { align: 'right' });
-
-    // Discount
-    if (budget.discount > 0) {
-      doc.setTextColor(220, 50, 80);
-      doc.text('Desconto:', totalsX, y + 13);
-      doc.text(`-${formatCurrency(budget.discount)}`, pageW - margin, y + 13, { align: 'right' });
-      y += 7;
-    }
-
-    // Total box
-    y += 12;
-    doc.setFillColor(10, 10, 15);
-    doc.roundedRect(totalsX - 5, y, 75, 14, 3, 3, 'F');
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(13);
-    doc.setTextColor(245, 166, 35);
-    doc.text('TOTAL:', totalsX, y + 10);
-    doc.text(formatCurrency(budget.total), pageW - margin, y + 10, { align: 'right' });
-
-    // ═══ NOTES ═══
-    if (budget.notes) {
-      y += 22;
-      doc.setFontSize(8);
-      doc.setTextColor(180, 140, 40);
-      doc.setFont('helvetica', 'bold');
-      doc.text('OBSERVAÇÕES:', margin, y);
-      doc.setFont('helvetica', 'normal');
-      doc.setTextColor(60, 60, 70);
-      doc.setFontSize(9);
-      const noteLines = doc.splitTextToSize(budget.notes, pageW - margin * 2);
-      doc.text(noteLines, margin, y + 6);
-    }
-
-    // ═══ SIGNATURE LINES ═══
-    const sigY = pageH - 45;
-    doc.setDrawColor(180, 180, 190);
-    doc.setLineWidth(0.4);
-    doc.line(margin + 10, sigY, margin + 75, sigY);
-    doc.line(pageW - margin - 75, sigY, pageW - margin - 10, sigY);
-
-    doc.setFontSize(8);
-    doc.setTextColor(100, 100, 110);
-    doc.setFont('helvetica', 'normal');
-    doc.text(company.name || 'Moreira', margin + 42, sigY + 5, { align: 'center' });
-    doc.text('Cliente', pageW - margin - 42, sigY + 5, { align: 'center' });
-
-    // ═══ FOOTER ═══
-    const footerY = pageH - 22;
-
-    // Footer bar
-    doc.setFillColor(10, 10, 15);
-    doc.rect(0, footerY - 4, pageW, 26, 'F');
-
-    // Blue line on top of footer
-    doc.setFillColor(43, 127, 255);
-    doc.rect(0, footerY - 4, pageW, 0.6, 'F');
-    doc.setFillColor(245, 166, 35);
-    doc.rect(0, footerY - 3.4, pageW, 0.4, 'F');
-
-    doc.setFontSize(7);
-    doc.setTextColor(140, 140, 150);
-    doc.setFont('helvetica', 'normal');
-    doc.text('Este orçamento tem validade conforme a data indicada acima. Valores sujeitos a alteração sem aviso prévio.', pageW / 2, footerY + 3, { align: 'center' });
-
-    // Small logo in footer
-    try {
-      doc.addImage(LOGO_BASE64, 'PNG', pageW / 2 - 6, footerY + 6, 12, 12);
-    } catch (e) { /* skip */ }
-
-    doc.save(`${budget.code}.pdf`);
   };
 
   const updateStatus = async (status) => {
-    if (!confirm(`Deseja ${status === 'aprovado' ? 'aprovar' : status === 'recusado' ? 'recusar' : 'alterar'} este orçamento?`)) return;
+    if (status === 'aprovado') {
+      openApprovalPaymentModal();
+      return;
+    }
+    if (!confirm(`Deseja ${status === 'recusado' ? 'recusar' : 'alterar'} este orçamento?`)) return;
     try {
       await api(`/budgets/${id}/status`, { method: 'PUT', body: JSON.stringify({ status }) });
       setBudget({ ...budget, status });
@@ -329,9 +147,16 @@ export default function BudgetDetail() {
     try {
       const result = await api('/service-orders', {
         method: 'POST',
-        body: JSON.stringify({ client_id: budget.client_id, vehicle_id: budget.vehicle_id, budget_id: budget.id })
+        body: JSON.stringify({
+          client_id: budget.client_id,
+          vehicle_id: budget.vehicle_id,
+          budget_id: budget.id,
+          payment_method: budget.payment_method || '',
+          payment_installments: budget.payment_installments || 1,
+          payment_label: budget.payment_label || '',
+        })
       });
-      navigate(`/ordens/${result.id}`);
+      navigate(`/ordens/${result.id}?promptWhatsapp=1`);
     } catch (err) {
       alert(err.message);
     } finally {
@@ -375,7 +200,7 @@ export default function BudgetDetail() {
         }),
       });
       setShowEditModal(false);
-      loadBudget();
+      loadBudget(true, `Orçamento ${budget.code} Atualizado!`);
     } catch (err) {
       alert(err.message);
     } finally {
@@ -397,23 +222,42 @@ export default function BudgetDetail() {
   if (loading) return <div className="loading">Carregando...</div>;
   if (!budget) return <div className="loading">Orçamento não encontrado</div>;
 
+  const currentPaymentDisplay =
+    budget.payment_label ||
+    (budget.payment_method ? formatPaymentLabel(budget.payment_method, budget.payment_installments) : '');
+
   return (
     <div>
       <div className="page-header">
         <h2>Orçamento {budget.code}</h2>
         <div className="actions">
+          <button
+            className="btn btn-primary"
+            onClick={() => {
+              setWhatsappModalTitle(`Enviar Orçamento ${budget.code}`);
+              setShowWhatsappModal(true);
+            }}
+            style={{ background: '#25D366', borderColor: '#25D366', color: '#081c10', fontWeight: 700 }}
+          >
+            📲 Enviar WhatsApp
+          </button>
           <button className="btn btn-primary" onClick={() => printBudget(budget, company)}><Icon name="printer" /> Imprimir</button>
           <button className="btn btn-outline" onClick={generatePDF}><Icon name="file" /> Baixar PDF</button>
           {budget.status === 'pendente' && (
             <>
-              <button className="btn btn-success" onClick={() => updateStatus('aprovado')}><Icon name="check" /> Aprovar</button>
+              <button className="btn btn-success" onClick={() => updateStatus('aprovado')}><Icon name="check" /> Aprovar & Pagamento</button>
               <button className="btn btn-danger" onClick={() => updateStatus('recusado')}><Icon name="close" /> Recusar</button>
             </>
           )}
           {budget.status === 'aprovado' && (
-            <button className="btn btn-primary" onClick={createOS} disabled={creatingOS}>
-              {creatingOS ? 'Gerando OS...' : <><Icon name="wrench" /> Gerar OS</>}
-            </button>
+            <>
+              <button className="btn btn-outline" onClick={openApprovalPaymentModal}>
+                💳 {currentPaymentDisplay ? 'Alterar Pagamento' : 'Informar Pagamento'}
+              </button>
+              <button className="btn btn-primary" onClick={createOS} disabled={creatingOS}>
+                {creatingOS ? 'Gerando OS...' : <><Icon name="wrench" /> Gerar OS</>}
+              </button>
+            </>
           )}
           <button className="btn btn-outline" onClick={openEditBudget}><Icon name="edit" /> Editar</button>
           <button className="btn btn-danger btn-sm" onClick={handleDelete}>Excluir</button>
@@ -430,11 +274,26 @@ export default function BudgetDetail() {
             <div className="detail-info">
               <div className="info-row"><span className="info-label">Cliente:</span><span className="info-value"><Link to={`/clientes/${budget.client_id}`}>{budget.client_name}</Link></span></div>
               <div className="info-row"><span className="info-label">WhatsApp:</span><span className="info-value"><WhatsappLink phone={budget.client_phone} /></span></div>
+              {budget.client_address && (
+                <div className="info-row">
+                  <span className="info-label">Endereço:</span>
+                  <span className="info-value">
+                    {[budget.client_address, budget.client_neighborhood, [budget.client_city, budget.client_state].filter(Boolean).join(' - ')].filter(Boolean).join(', ')}
+                  </span>
+                </div>
+              )}
               <div className="info-row"><span className="info-label">Veículo:</span><span className="info-value">{budget.make} {budget.model} {budget.year} {budget.color && `(${budget.color})`}</span></div>
               <div className="info-row"><span className="info-label">Placa:</span><span className="info-value">{budget.plate || '-'}</span></div>
               <div className="info-row"><span className="info-label">Direção:</span><span className="info-value">{steeringLabels[budget.steering_type] || budget.steering_type}</span></div>
+              <div className="info-row">
+                <span className="info-label">Forma de Pagamento:</span>
+                <span className="info-value" style={{ fontWeight: 700, color: currentPaymentDisplay ? 'var(--success)' : 'var(--text-muted)' }}>
+                  {currentPaymentDisplay || 'Aguardando aprovação / pagamento'}
+                </span>
+              </div>
               <div className="info-row"><span className="info-label">Criado por:</span><span className="info-value">{budget.created_by_name}</span></div>
               <div className="info-row"><span className="info-label">Data:</span><span className="info-value">{new Date(budget.created_at).toLocaleString('pt-BR')}</span></div>
+              <div className="info-row"><span className="info-label">Garantia:</span><span className="info-value" style={{ color: 'var(--primary)', fontWeight: 700, fontSize: 15 }}>🛡️ 6 MESES DE GARANTIA em serviços e peças</span></div>
               {budget.valid_until && <div className="info-row"><span className="info-label">Validade:</span><span className="info-value">{new Date(budget.valid_until).toLocaleDateString('pt-BR')}</span></div>}
               {budget.notes && <div className="info-row"><span className="info-label">Obs:</span><span className="info-value">{budget.notes}</span></div>}
             </div>
@@ -470,14 +329,34 @@ export default function BudgetDetail() {
           <div className="card">
             <h3 style={{ marginBottom: 12 }}>Ações Rápidas</h3>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <button
+                className="btn btn-primary"
+                onClick={() => {
+                  setWhatsappModalTitle(`Enviar Orçamento ${budget.code}`);
+                  setShowWhatsappModal(true);
+                }}
+                style={{ justifyContent: 'center', background: '#25D366', borderColor: '#25D366', color: '#081c10', fontWeight: 700 }}
+              >
+                📲 Enviar Comprovante no WhatsApp
+              </button>
               <button className="btn btn-primary" onClick={() => printBudget(budget, company)} style={{ justifyContent: 'center' }}><Icon name="printer" /> Imprimir na Impressora</button>
               <button className="btn btn-outline" onClick={generatePDF} style={{ justifyContent: 'center' }}><Icon name="file" /> Baixar PDF</button>
               <button className="btn btn-outline" onClick={openEditBudget} style={{ justifyContent: 'center' }}><Icon name="edit" /> Editar Orçamento</button>
               <Link to={`/clientes/${budget.client_id}`} className="btn btn-outline" style={{ justifyContent: 'center' }}><Icon name="user" /> Ver Cliente</Link>
-              {budget.status === 'aprovado' && (
-                <button className="btn btn-success" onClick={createOS} disabled={creatingOS} style={{ justifyContent: 'center' }}>
-                  {creatingOS ? 'Gerando OS...' : <><Icon name="wrench" /> Gerar Ordem de Serviço</>}
+              {budget.status === 'pendente' && (
+                <button className="btn btn-success" onClick={openApprovalPaymentModal} style={{ justifyContent: 'center' }}>
+                  <Icon name="check" /> Aprovar & Informar Pagamento
                 </button>
+              )}
+              {budget.status === 'aprovado' && (
+                <>
+                  <button className="btn btn-outline" onClick={openApprovalPaymentModal} style={{ justifyContent: 'center' }}>
+                    💳 {currentPaymentDisplay ? `Pagamento: ${currentPaymentDisplay}` : 'Selecionar Forma de Pagamento'}
+                  </button>
+                  <button className="btn btn-success" onClick={createOS} disabled={creatingOS} style={{ justifyContent: 'center' }}>
+                    {creatingOS ? 'Gerando OS...' : <><Icon name="wrench" /> Gerar Ordem de Serviço</>}
+                  </button>
+                </>
               )}
               <button className="btn btn-danger" onClick={handleDelete} style={{ justifyContent: 'center' }}>
                 Excluir Orçamento
@@ -486,6 +365,107 @@ export default function BudgetDetail() {
           </div>
         </div>
       </div>
+
+      {/* Modal de Aprovação e Seleção de Forma de Pagamento */}
+      {showApproveModal && (
+        <div className="modal-overlay" onClick={() => !approving && setShowApproveModal(false)}>
+          <div className="modal" onClick={e => e.stopPropagation()} style={{ maxWidth: 520 }}>
+            <h3 style={{ marginBottom: 4 }}>
+              {budget.status === 'aprovado' ? `Forma de Pagamento — ${budget.code}` : `Aprovar Orçamento ${budget.code}`}
+            </h3>
+            <p style={{ fontSize: 13, color: 'var(--text-secondary)', marginBottom: 16 }}>
+              Selecione qual foi a forma de pagamento efetuada pelo cliente <strong>{budget.client_name}</strong> no valor de{' '}
+              <strong style={{ color: 'var(--primary)' }}>{formatCurrency(budget.total)}</strong>:
+            </p>
+
+            <form onSubmit={confirmApproveWithPayment}>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, marginBottom: 16 }}>
+                {PAYMENT_OPTIONS.map(opt => {
+                  const selected = paymentMethod === opt.key;
+                  return (
+                    <div
+                      key={opt.key}
+                      onClick={() => setPaymentMethod(opt.key)}
+                      style={{
+                        padding: '12px 14px',
+                        borderRadius: 8,
+                        cursor: 'pointer',
+                        border: selected ? '2px solid var(--primary)' : '1px solid var(--border)',
+                        background: selected ? 'rgba(245, 166, 35, 0.14)' : 'var(--bg-input)',
+                        transition: 'all 0.15s ease',
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 700, fontSize: 14, color: selected ? 'var(--primary)' : 'var(--text-primary)' }}>
+                        <span>{opt.icon}</span>
+                        <span>{opt.label}</span>
+                      </div>
+                      <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', marginTop: 4 }}>
+                        {opt.desc}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {paymentMethod === 'credito' && (
+                <div
+                  style={{
+                    background: 'rgba(43, 127, 255, 0.08)',
+                    border: '1px solid rgba(43, 127, 255, 0.3)',
+                    borderRadius: 8,
+                    padding: '14px',
+                    marginBottom: 16,
+                  }}
+                >
+                  <label style={{ display: 'block', fontWeight: 700, fontSize: 13, marginBottom: 8, color: 'var(--text-primary)' }}>
+                    💳 Quantidade de Parcelas no Cartão de Crédito:
+                  </label>
+                  <select
+                    value={creditInstallments}
+                    onChange={e => setCreditInstallments(Number(e.target.value))}
+                    style={{ width: '100%', fontSize: 14, fontWeight: 600 }}
+                  >
+                    {Array.from({ length: 12 }, (_, idx) => {
+                      const n = idx + 1;
+                      const installmentVal = (Number(budget.total) || 0) / n;
+                      return (
+                        <option key={n} value={n}>
+                          {n === 1
+                            ? `1x de ${formatCurrency(budget.total)} (Crédito à Vista)`
+                            : `Parcelado em ${n}x de ${formatCurrency(installmentVal)}`}
+                        </option>
+                      );
+                    })}
+                  </select>
+                </div>
+              )}
+
+              <div className="form-actions" style={{ justifyContent: 'flex-end', gap: 10 }}>
+                <button
+                  type="button"
+                  className="btn btn-outline"
+                  onClick={() => setShowApproveModal(false)}
+                  disabled={approving}
+                >
+                  Cancelar
+                </button>
+                <button type="submit" className="btn btn-success" disabled={approving}>
+                  {approving ? 'Confirmando...' : '✔ Confirmar Aprovação & Pagamento'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      <WhatsappReceiptModal
+        isOpen={showWhatsappModal}
+        onClose={() => setShowWhatsappModal(false)}
+        docType="budget"
+        docData={budget}
+        company={company}
+        customTitle={whatsappModalTitle}
+      />
 
       {showEditModal && (
         <div className="modal-overlay" onClick={() => !savingEdit && setShowEditModal(false)}>
@@ -499,8 +479,12 @@ export default function BudgetDetail() {
                   type="number"
                   min="0"
                   step="0.01"
-                  value={editDiscount}
-                  onChange={e => setEditDiscount(Number(e.target.value))}
+                  placeholder="0,00"
+                  value={editDiscount === 0 || editDiscount === '' ? '' : editDiscount}
+                  onChange={e => {
+                    const raw = e.target.value.replace(/^0+(?=\d)/, '');
+                    setEditDiscount(raw === '' ? '' : Number(raw));
+                  }}
                 />
               </div>
               <div className="form-group">

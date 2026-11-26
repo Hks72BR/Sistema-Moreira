@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
+import { BrandSelect, ModelSelect } from '../components/VehicleMakeModelPicker';
 
 export default function LinkVehicle() {
   const { clientId } = useParams();
@@ -54,31 +55,45 @@ export default function LinkVehicle() {
       <div className="card">
         {error && <div className="alert alert-error">{error}</div>}
         
-        <p style={{ marginBottom: 24, color: '#475569' }}>
-          Adicione um veículo para este cliente. Você pode adicionar mais veículos depois na página de detalhes.
+        <p style={{ marginBottom: 24, color: 'var(--text-secondary, #8B8BA0)' }}>
+          Adicione um veículo para este cliente. Você pode selecionar a marca com o mini-logo e escolher na lista completa de modelos.
         </p>
 
         <form onSubmit={handleAddVehicle}>
           <div className="form-grid">
             <div className="form-group">
               <label>Placa</label>
-              <input name="plate" value={form.plate} onChange={handleChange} placeholder="ABC-1234" />
+              <input
+                name="plate"
+                value={form.plate}
+                onChange={e => setForm({ ...form, plate: e.target.value.toUpperCase() })}
+                placeholder="Ex: ABC1D23"
+              />
             </div>
-            <div className="form-group">
-              <label>Marca *</label>
-              <input name="make" value={form.make} onChange={handleChange} required placeholder="ex: Ford" />
-            </div>
-            <div className="form-group">
-              <label>Modelo *</label>
-              <input name="model" value={form.model} onChange={handleChange} required placeholder="ex: Fiesta" />
-            </div>
+
+            {/* Seletor Avançado de Marca com Mini-Logos */}
+            <BrandSelect
+              value={form.make}
+              onChange={val => setForm(prev => ({ ...prev, make: val }))}
+              required
+            />
+
+            {/* Seletor Avançado de Modelo com todos os modelos da Marca */}
+            <ModelSelect
+              brand={form.make}
+              value={form.model}
+              onChange={val => setForm(prev => ({ ...prev, model: val }))}
+              onSelectBrand={brandName => setForm(prev => ({ ...prev, make: brandName }))}
+              required
+            />
+
             <div className="form-group">
               <label>Ano</label>
-              <input name="year" value={form.year} onChange={handleChange} placeholder="2023" />
+              <input name="year" value={form.year} onChange={handleChange} placeholder="Ex: 2023" />
             </div>
             <div className="form-group">
               <label>Cor</label>
-              <input name="color" value={form.color} onChange={handleChange} placeholder="ex: Branco" />
+              <input name="color" value={form.color} onChange={handleChange} placeholder="Ex: Branco" />
             </div>
             <div className="form-group">
               <label>Tipo de Direção</label>

@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import Icon from '../components/Icon';
@@ -55,15 +55,27 @@ export default function Reports() {
   const { api, dataVersion } = useAuth();
   const now = new Date();
 
+  // Controle de Segurança e Timeout da Página Financeira
+  const [isUnlocked, setIsUnlocked] = useState(false);
+  const [pinInput, setPinInput] = useState('');
+  const [showPin, setShowPin] = useState(false);
+  const [verifyingPin, setVerifyingPin] = useState(false);
+  const [pinError, setPinError] = useState('');
+  const [timeoutSeconds, setTimeoutSeconds] = useState(180);
+  const [remainingSeconds, setRemainingSeconds] = useState(180);
+  const expiresAtRef = useRef(0);
+  const lastActivityResetRef = useRef(0);
+
   const [activeTab, setActiveTab] = useState('overview'); // overview | entries | services | client
   const [month, setMonth] = useState(now.getMonth() + 1); // 0 = Ano Inteiro, 1..12 = Mês
   const [year, setYear] = useState(now.getFullYear());
   const [data, setData] = useState(null);
   const [company, setCompany] = useState({});
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(false);
 
   // Filtros interativos na aba de Lançamentos
   const [osStatusFilter, setOsStatusFilter] = useState('all'); // all | paid | open | canceled
+  const [paymentFilter, setPaymentFilter] = useState('all'); // all | pix | credito | debito | dinheiro
   const [searchTerm, setSearchTerm] = useState('');
   const [itemTypeFilter, setItemTypeFilter] = useState('all'); // all | servico | peca
 
@@ -76,7 +88,81 @@ export default function Reports() {
 
   const periodLabel = month === 0 ? `Ano de ${year}` : `${monthNames[month]} de ${year}`;
 
+  const lockFinanceSession = useCallback((reasonMessage = '') => {
+    setIsUnlocked(false);
+    setData(null);
+    setSelectedClient(null);
+    setClientHistory(null);
+    setPinInput('');
+    expiresAtRef.current = 0;
+    if (reasonMessage) {
+      setPinError(reasonMessage);
+    }
+  }, []);
+
+  const handleUnlockSubmit = async (e) => {
+    e.preventDefault();
+    setPinError('');
+    setVerifyingPin(true);
+    try {
+      const res = await api('/security/finance/verify', {
+        method: 'POST',
+        body: JSON.stringify({ pin: pinInput }),
+      });
+      if (res?.authorized) {
+        const ttl = Number(res.timeoutSeconds) || 180;
+        setTimeoutSeconds(ttl);
+        setRemainingSeconds(ttl);
+        expiresAtRef.current = Date.now() + ttl * 1000;
+        lastActivityResetRef.current = Date.now();
+        setPinInput('');
+        setIsUnlocked(true);
+      }
+    } catch (err) {
+      setPinError(err.message || 'Senha incorreta.');
+      setPinInput('');
+    } finally {
+      setVerifyingPin(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!isUnlocked) return undefined;
+
+    const resetTimerOnActivity = () => {
+      const currentNow = Date.now();
+      if (currentNow - lastActivityResetRef.current > 1500) {
+        lastActivityResetRef.current = currentNow;
+        expiresAtRef.current = currentNow + timeoutSeconds * 1000;
+        setRemainingSeconds(timeoutSeconds);
+      }
+    };
+
+    const events = ['mousemove', 'mousedown', 'keydown', 'touchstart', 'scroll'];
+    events.forEach(evt => window.addEventListener(evt, resetTimerOnActivity, { passive: true }));
+
+    const interval = setInterval(() => {
+      const left = Math.max(0, Math.ceil((expiresAtRef.current - Date.now()) / 1000));
+      setRemainingSeconds(left);
+      if (left <= 0) {
+        lockFinanceSession('Sessão bloqueada automaticamente por tempo de inatividade.');
+      }
+    }, 1000);
+
+    return () => {
+      events.forEach(evt => window.removeEventListener(evt, resetTimerOnActivity));
+      clearInterval(interval);
+    };
+  }, [isUnlocked, timeoutSeconds, lockFinanceSession]);
+
+  const formatTimer = (sec) => {
+    const m = Math.floor(sec / 60);
+    const s = sec % 60;
+    return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  };
+
   const loadFinancialData = async (targetMonth = month, targetYear = year) => {
+    if (!isUnlocked) return;
     setLoading(true);
     try {
       const report = await api(`/reports/monthly?month=${targetMonth}&year=${targetYear}`);
@@ -89,12 +175,14 @@ export default function Reports() {
   };
 
   useEffect(() => {
+    if (!isUnlocked) return;
     api('/settings').then(s => { if (s) setCompany(s); }).catch(() => {});
-  }, []);
+  }, [isUnlocked]);
 
   useEffect(() => {
+    if (!isUnlocked) return;
     loadFinancialData(month, year);
-  }, [month, year, dataVersion]);
+  }, [month, year, dataVersion, isUnlocked]);
 
   const loadClientFinancials = async (clientObj) => {
     if (!clientObj?.id) return;
@@ -157,6 +245,15 @@ export default function Reports() {
     }
   };
 
+  const handlePrintOrderItem = async (orderRow) => {
+    try {
+      const fullOrder = orderRow.items ? orderRow : await api(`/service-orders/${orderRow.id}`);
+      printServiceOrder(fullOrder, company);
+    } catch (err) {
+      alert('Erro ao preparar impressão da OS: ' + err.message);
+    }
+  };
+
   // Filtragem de OS na aba Lançamentos
   const filteredOrders = useMemo(() => {
     if (!data?.orders) return [];
@@ -164,6 +261,7 @@ export default function Reports() {
       if (osStatusFilter === 'paid' && !['concluida', 'entregue'].includes(o.status)) return false;
       if (osStatusFilter === 'open' && !['aberta', 'em_andamento', 'aguardando_peca'].includes(o.status)) return false;
       if (osStatusFilter === 'canceled' && o.status !== 'cancelada') return false;
+      if (paymentFilter !== 'all' && o.payment_key !== paymentFilter) return false;
       if (searchTerm.trim()) {
         const q = searchTerm.toLowerCase();
         const match =
@@ -172,12 +270,34 @@ export default function Reports() {
           (o.plate || '').toLowerCase().includes(q) ||
           (o.make || '').toLowerCase().includes(q) ||
           (o.model || '').toLowerCase().includes(q) ||
-          (o.assigned_name || '').toLowerCase().includes(q);
+          (o.payment_label || '').toLowerCase().includes(q) ||
+          (o.origin_label || '').toLowerCase().includes(q);
         if (!match) return false;
       }
       return true;
     });
-  }, [data?.orders, osStatusFilter, searchTerm]);
+  }, [data?.orders, osStatusFilter, paymentFilter, searchTerm]);
+
+  // Filtragem de Entradas de Valores (De onde veio + Forma de pagamento)
+  const filteredEntries = useMemo(() => {
+    if (!data?.financialEntries) return [];
+    return data.financialEntries.filter(entry => {
+      if (paymentFilter !== 'all' && entry.payment_key !== paymentFilter) return false;
+      if (searchTerm.trim()) {
+        const q = searchTerm.toLowerCase();
+        const match =
+          (entry.code || '').toLowerCase().includes(q) ||
+          (entry.origin_title || '').toLowerCase().includes(q) ||
+          (entry.origin_subtitle || '').toLowerCase().includes(q) ||
+          (entry.client_name || '').toLowerCase().includes(q) ||
+          (entry.vehicle_desc || '').toLowerCase().includes(q) ||
+          (entry.plate || '').toLowerCase().includes(q) ||
+          (entry.payment_label || '').toLowerCase().includes(q);
+        if (!match) return false;
+      }
+      return true;
+    });
+  }, [data?.financialEntries, paymentFilter, searchTerm]);
 
   const filteredTopServices = useMemo(() => {
     if (!data?.topServices) return [];
@@ -216,9 +336,91 @@ export default function Reports() {
     ...(data?.yearlyBreakdown || []).map(m => Math.max(m.revenue || 0, m.inProgressRevenue || 0))
   );
 
+  if (!isUnlocked) {
+    return (
+      <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', minHeight: '72vh', padding: 16 }}>
+        <div
+          className="card"
+          style={{
+            maxWidth: 420,
+            width: '100%',
+            padding: '32px 28px',
+            textAlign: 'center',
+            border: '1px solid rgba(245, 166, 35, 0.28)',
+            boxShadow: '0 18px 40px rgba(0, 0, 0, 0.35)',
+          }}
+        >
+          <div
+            style={{
+              width: 56,
+              height: 56,
+              borderRadius: '50%',
+              background: 'rgba(245, 166, 35, 0.14)',
+              color: 'var(--primary)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              margin: '0 auto 16px',
+              fontSize: 24,
+            }}
+          >
+            🔒
+          </div>
+          <h2 style={{ fontSize: 20, marginBottom: 6 }}>Acesso Restrito — Financeiro</h2>
+          <p style={{ color: 'var(--text-secondary)', fontSize: 13, marginBottom: 22, lineHeight: 1.5 }}>
+            Digite a senha de segurança para visualizar o faturamento e os relatórios financeiros. A página é bloqueada automaticamente após inatividade.
+          </p>
+
+          {pinError && (
+            <div className="alert alert-error" style={{ marginBottom: 16, textAlign: 'left', fontSize: 13 }}>
+              {pinError}
+            </div>
+          )}
+
+          <form onSubmit={handleUnlockSubmit}>
+            <div className="form-group" style={{ textAlign: 'left', marginBottom: 16 }}>
+              <label>Senha do Financeiro</label>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <input
+                  type={showPin ? 'text' : 'password'}
+                  inputMode="numeric"
+                  autoComplete="off"
+                  placeholder="Digite a senha..."
+                  value={pinInput}
+                  onChange={e => setPinInput(e.target.value)}
+                  autoFocus
+                  required
+                  style={{ flex: 1, letterSpacing: showPin ? '0.08em' : '0.25em', fontSize: 16, textAlign: 'center' }}
+                />
+                <button
+                  type="button"
+                  className="btn btn-outline btn-sm"
+                  onClick={() => setShowPin(v => !v)}
+                  title={showPin ? 'Ocultar senha' : 'Mostrar senha'}
+                  style={{ padding: '0 12px' }}
+                >
+                  {showPin ? 'Ocultar' : 'Ver'}
+                </button>
+              </div>
+            </div>
+
+            <button
+              type="submit"
+              className="btn btn-primary"
+              disabled={verifyingPin || !pinInput.trim()}
+              style={{ width: '100%', justifyContent: 'center', padding: '11px 16px', fontSize: 14 }}
+            >
+              {verifyingPin ? 'Verificando no Firebase...' : 'Desbloquear Financeiro'}
+            </button>
+          </form>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div>
-      {/* Cabeçalho com Ações de Impressão e PDF */}
+      {/* Cabeçalho com Ações de Impressão, PDF e Timeout de Segurança */}
       <div className="page-header">
         <div>
           <h2>Financeiro</h2>
@@ -226,22 +428,49 @@ export default function Reports() {
             Controle de faturamento, fluxo de ordens de serviço, orçamentos, peças e mão de obra — <strong>{periodLabel}</strong>
           </p>
         </div>
-        {data && (
-          <div className="actions">
-            <button
-              className="btn btn-primary"
-              onClick={() => printFinancialReport(data, periodLabel, company)}
-            >
-              <Icon name="printer" /> Imprimir Financeiro
-            </button>
-            <button
-              className="btn btn-outline"
-              onClick={() => downloadFinancialReportPDF(data, periodLabel, company)}
-            >
-              <Icon name="file" /> Baixar PDF
-            </button>
-          </div>
-        )}
+        <div className="actions" style={{ alignItems: 'center', flexWrap: 'wrap' }}>
+          <span
+            title="Tempo restante até o bloqueio automático por inatividade"
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 6,
+              padding: '6px 11px',
+              borderRadius: 6,
+              fontSize: 12,
+              fontWeight: 600,
+              background: remainingSeconds <= 30 ? 'rgba(239, 68, 68, 0.16)' : 'rgba(245, 166, 35, 0.12)',
+              color: remainingSeconds <= 30 ? '#f87171' : 'var(--primary)',
+              border: remainingSeconds <= 30 ? '1px solid rgba(239, 68, 68, 0.35)' : '1px solid rgba(245, 166, 35, 0.25)',
+            }}
+          >
+            ⏱ Bloqueio em {formatTimer(remainingSeconds)}
+          </span>
+          <button
+            type="button"
+            className="btn btn-outline"
+            onClick={() => lockFinanceSession()}
+            title="Bloquear página financeira imediatamente"
+          >
+            🔒 Bloquear
+          </button>
+          {data && (
+            <>
+              <button
+                className="btn btn-primary"
+                onClick={() => printFinancialReport(data, periodLabel, company)}
+              >
+                <Icon name="printer" /> Imprimir Financeiro
+              </button>
+              <button
+                className="btn btn-outline"
+                onClick={() => downloadFinancialReportPDF(data, periodLabel, company)}
+              >
+                <Icon name="file" /> Baixar PDF
+              </button>
+            </>
+          )}
+        </div>
       </div>
 
       {/* Barra de Período e Atalhos Rápidos */}
@@ -314,7 +543,7 @@ export default function Reports() {
               className={`btn btn-sm ${activeTab === 'services' ? 'btn-primary' : 'btn-outline'}`}
               onClick={() => setActiveTab('services')}
             >
-              🔧 Serviços, Peças & Equipe
+              🔧 Serviços & Peças
             </button>
             <button
               type="button"
@@ -370,6 +599,105 @@ export default function Reports() {
               <div className="stat-icon stat-icon-green"><Icon name="package" /></div>
               <div className="stat-label">Receita de Peças ({partsPct}%)</div>
               <div className="stat-value">{formatBRL(data.partsRevenue)}</div>
+            </div>
+          </div>
+
+          {/* Receita por Forma de Pagamento (De onde mais vem receita) */}
+          <div className="card" style={{ marginBottom: 16 }}>
+            <div className="card-header" style={{ flexWrap: 'wrap', gap: 10 }}>
+              <div>
+                <h3>💳 Receita por Forma de Pagamento (De onde mais vem receita)</h3>
+                <p style={{ fontSize: 12.5, color: 'var(--text-secondary)', marginTop: 2 }}>
+                  Distribuição das entradas por PIX, Cartão de Crédito (à vista e parcelado), Cartão de Débito e Dinheiro
+                </p>
+              </div>
+              {data.topPaymentMethod && data.topPaymentMethod.revenue > 0 && (
+                <span
+                  style={{
+                    background: 'rgba(37, 211, 102, 0.14)',
+                    color: '#25D366',
+                    border: '1px solid rgba(37, 211, 102, 0.35)',
+                    padding: '6px 12px',
+                    borderRadius: 6,
+                    fontSize: 12.5,
+                    fontWeight: 700,
+                  }}
+                >
+                  🏆 Mais Efetuada: {data.topPaymentMethod.label} ({formatBRL(data.topPaymentMethod.revenue)} • {data.topPaymentMethod.count} pagto{data.topPaymentMethod.count !== 1 ? 's' : ''})
+                </span>
+              )}
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 12 }}>
+              {(data.byPaymentMethod || []).map(pm => {
+                const isTop = data.topPaymentMethod?.key === pm.key && pm.revenue > 0;
+                const iconMap = {
+                  pix: '⚡',
+                  credito: '💳',
+                  debito: '💳',
+                  dinheiro: '💵',
+                  outros: '📄',
+                  nao_informado: '❓',
+                };
+                return (
+                  <div
+                    key={pm.key}
+                    onClick={() => {
+                      if (['pix', 'credito', 'debito', 'dinheiro'].includes(pm.key)) {
+                        setPaymentFilter(pm.key);
+                      } else {
+                        setPaymentFilter('all');
+                      }
+                      setActiveTab('entries');
+                    }}
+                    style={{
+                      padding: '14px',
+                      borderRadius: 8,
+                      cursor: 'pointer',
+                      background: isTop ? 'rgba(245, 166, 35, 0.09)' : 'var(--bg-surface)',
+                      border: isTop ? '1.5px solid var(--primary)' : '1px solid var(--border)',
+                    }}
+                    title="Clique para filtrar as entradas desta forma de pagamento"
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                      <span style={{ fontWeight: 700, fontSize: 14, color: 'var(--text-primary)' }}>
+                        {iconMap[pm.key] || '💰'} {pm.label}
+                      </span>
+                      <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--primary)' }}>
+                        {pm.percentage}%
+                      </span>
+                    </div>
+                    <div style={{ fontSize: 18, fontWeight: 800, color: pm.revenue > 0 ? 'var(--success)' : 'var(--text-muted)', marginBottom: 4 }}>
+                      {formatBRL(pm.revenue)}
+                    </div>
+                    <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 8 }}>
+                      {pm.count} {pm.count === 1 ? 'entrada registrada' : 'entradas registradas'}
+                    </div>
+                    <div style={{ height: 6, background: 'var(--bg-input)', borderRadius: 4, overflow: 'hidden' }}>
+                      <div
+                        style={{
+                          width: `${Math.min(100, pm.percentage)}%`,
+                          height: '100%',
+                          background: isTop ? 'var(--primary)' : '#25D366',
+                        }}
+                      />
+                    </div>
+                    {pm.key === 'credito' && pm.installmentsBreakdown?.length > 0 && (
+                      <div style={{ marginTop: 10, paddingTop: 8, borderTop: '1px dashed var(--border)', fontSize: 11.5 }}>
+                        <div style={{ fontWeight: 700, color: 'var(--text-secondary)', marginBottom: 4 }}>
+                          Detalhamento do Crédito:
+                        </div>
+                        {pm.installmentsBreakdown.map(ib => (
+                          <div key={ib.label} style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--text-primary)', marginBottom: 2 }}>
+                            <span>• {ib.label} ({ib.count}x):</span>
+                            <strong>{formatBRL(ib.revenue)}</strong>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           </div>
 
@@ -508,21 +836,148 @@ export default function Reports() {
       )}
 
       {/* ═══════════════════════════════════════════════════════════════════════════
-          ABA 2: LANÇAMENTOS (OS E ORÇAMENTOS)
+          ABA 2: LANÇAMENTOS (ENTRADAS DE VALORES, OS E ORÇAMENTOS)
          ═══════════════════════════════════════════════════════════════════════════ */}
       {!loading && data && activeTab === 'entries' && (
         <>
+          {/* Tabela Unificada de Entradas de Valores (De Onde Veio + Forma de Pagamento) */}
           <div className="card" style={{ marginBottom: 16 }}>
             <div className="card-header" style={{ flexWrap: 'wrap', gap: 12 }}>
-              <h3>Ordens de Serviço do Período ({filteredOrders.length})</h3>
-              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+              <div>
+                <h3>💰 Entradas de Valores no Caixa ({filteredEntries.length})</h3>
+                <p style={{ fontSize: 12.5, color: 'var(--text-secondary)', marginTop: 2 }}>
+                  Relação completa de valores recebidos informando exatamente de onde veio cada entrada (Orçamento aprovado ou OS) e a forma de pagamento
+                </p>
+              </div>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
                 <input
                   type="text"
                   value={searchTerm}
                   onChange={e => setSearchTerm(e.target.value)}
-                  placeholder="Buscar por cliente, placa, OS ou responsável..."
-                  style={{ width: 260, padding: '6px 10px', fontSize: 13 }}
+                  placeholder="Buscar por cliente, código, placa ou pagamento..."
+                  style={{ width: 250, padding: '6px 10px', fontSize: 13 }}
                 />
+                {[
+                  { key: 'all', label: 'Todas Formas' },
+                  { key: 'pix', label: '⚡ PIX' },
+                  { key: 'credito', label: '💳 Crédito' },
+                  { key: 'debito', label: '💳 Débito' },
+                  { key: 'dinheiro', label: '💵 Dinheiro' },
+                ].map(pf => (
+                  <button
+                    key={pf.key}
+                    type="button"
+                    className={`btn btn-sm ${paymentFilter === pf.key ? 'btn-primary' : 'btn-outline'}`}
+                    onClick={() => setPaymentFilter(pf.key)}
+                  >
+                    {pf.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="table-container">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Data</th>
+                    <th>De Onde Veio (Origem da Entrada)</th>
+                    <th>Cliente</th>
+                    <th>Veículo / Placa</th>
+                    <th>Forma de Pagamento</th>
+                    <th style={{ textAlign: 'right' }}>Valor da Entrada</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredEntries.length === 0 ? (
+                    <tr>
+                      <td colSpan="6" style={{ textAlign: 'center', padding: 24, color: 'var(--text-muted)' }}>
+                        Nenhuma entrada financeira encontrada com este filtro no período.
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredEntries.map(entry => (
+                      <tr key={entry.id}>
+                        <td>{entry.date ? new Date(entry.date).toLocaleDateString('pt-BR') : '-'}</td>
+                        <td>
+                          <div>
+                            <Link to={entry.link} style={{ fontWeight: 700, color: 'var(--primary)' }}>
+                              {entry.origin_title}
+                            </Link>
+                          </div>
+                          <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                            {entry.origin_subtitle}
+                          </div>
+                        </td>
+                        <td>
+                          {entry.client_id ? (
+                            <Link to={`/clientes/${entry.client_id}`} style={{ fontWeight: 600 }}>
+                              {entry.client_name}
+                            </Link>
+                          ) : (
+                            entry.client_name
+                          )}
+                        </td>
+                        <td>
+                          {entry.vehicle_desc || '-'} {entry.plate && `(${entry.plate})`}
+                        </td>
+                        <td>
+                          <span
+                            style={{
+                              display: 'inline-block',
+                              padding: '3px 9px',
+                              borderRadius: 6,
+                              fontSize: 12,
+                              fontWeight: 700,
+                              background:
+                                entry.payment_key === 'pix'
+                                  ? 'rgba(37, 211, 102, 0.14)'
+                                  : entry.payment_key === 'credito'
+                                  ? 'rgba(43, 127, 255, 0.15)'
+                                  : entry.payment_key === 'debito'
+                                  ? 'rgba(245, 166, 35, 0.15)'
+                                  : 'var(--bg-surface)',
+                              color:
+                                entry.payment_key === 'pix'
+                                  ? '#25D366'
+                                  : entry.payment_key === 'credito'
+                                  ? '#5ca0ff'
+                                  : entry.payment_key === 'debito'
+                                  ? 'var(--primary)'
+                                  : 'var(--text-primary)',
+                              border: '1px solid var(--border)',
+                            }}
+                          >
+                            {entry.payment_label}
+                          </span>
+                        </td>
+                        <td style={{ textAlign: 'right', fontWeight: 800, color: 'var(--success)' }}>
+                          {formatBRL(entry.amount)}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+                {filteredEntries.length > 0 && (
+                  <tfoot>
+                    <tr>
+                      <td colSpan="5" style={{ textAlign: 'right', fontWeight: 700 }}>
+                        Total das Entradas Listadas ({filteredEntries.length}):
+                      </td>
+                      <td style={{ textAlign: 'right', fontWeight: 800, fontSize: 15, color: 'var(--success)' }}>
+                        {formatBRL(filteredEntries.reduce((sum, e) => sum + (e.amount || 0), 0))}
+                      </td>
+                    </tr>
+                  </tfoot>
+                )}
+              </table>
+            </div>
+          </div>
+
+          <div className="card" style={{ marginBottom: 16 }}>
+            <div className="card-header" style={{ flexWrap: 'wrap', gap: 12 }}>
+              <h3>Ordens de Serviço do Período ({filteredOrders.length})</h3>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
                 <button
                   type="button"
                   className={`btn btn-sm ${osStatusFilter === 'all' ? 'btn-primary' : 'btn-outline'}`}
@@ -558,11 +1013,11 @@ export default function Reports() {
               <table>
                 <thead>
                   <tr>
-                    <th>OS</th>
+                    <th>OS / Origem</th>
                     <th>Data</th>
                     <th>Cliente</th>
                     <th>Veículo / Placa</th>
-                    <th>Responsável</th>
+                    <th>Forma de Pagamento</th>
                     <th>Status</th>
                     <th style={{ textAlign: 'right' }}>Mão de Obra</th>
                     <th style={{ textAlign: 'right' }}>Peças</th>
@@ -584,11 +1039,16 @@ export default function Reports() {
                           <Link to={`/ordens/${o.id}`} style={{ fontWeight: 700, color: 'var(--gold)' }}>
                             {o.code}
                           </Link>
+                          {(o.budget_code || o.legacyBudgetCode) && (
+                            <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
+                              Veio do Orç. {o.budget_code || o.legacyBudgetCode}
+                            </div>
+                          )}
                         </td>
                         <td>{new Date(o.created_at).toLocaleDateString('pt-BR')}</td>
                         <td>{o.client_name || '-'}</td>
                         <td>{o.make} {o.model} {o.plate && `(${o.plate})`}</td>
-                        <td>{o.assigned_name || '-'}</td>
+                        <td style={{ fontWeight: 600 }}>{o.payment_label || 'Não informado'}</td>
                         <td><span className={`badge badge-${o.status}`}>{statusLabels[o.status] || o.status}</span></td>
                         <td style={{ textAlign: 'right' }}>{formatBRL(o.service_total || 0)}</td>
                         <td style={{ textAlign: 'right' }}>{formatBRL(o.parts_total || 0)}</td>
@@ -599,7 +1059,7 @@ export default function Reports() {
                           <button
                             type="button"
                             className="btn btn-outline btn-sm"
-                            onClick={() => printServiceOrder(o, company)}
+                            onClick={() => handlePrintOrderItem(o)}
                             title="Imprimir OS em qualquer impressora"
                           >
                             <Icon name="printer" size={15} />
@@ -643,6 +1103,7 @@ export default function Reports() {
                     <th>Data</th>
                     <th>Cliente</th>
                     <th>Veículo</th>
+                    <th>Forma de Pagamento</th>
                     <th>Status</th>
                     <th style={{ textAlign: 'right' }}>Subtotal</th>
                     <th style={{ textAlign: 'right' }}>Desconto</th>
@@ -653,7 +1114,7 @@ export default function Reports() {
                 <tbody>
                   {!data.budgets?.length ? (
                     <tr>
-                      <td colSpan="9" style={{ textAlign: 'center', padding: 20, color: 'var(--text-muted)' }}>
+                      <td colSpan="10" style={{ textAlign: 'center', padding: 20, color: 'var(--text-muted)' }}>
                         Nenhum orçamento emitido neste período.
                       </td>
                     </tr>
@@ -668,6 +1129,9 @@ export default function Reports() {
                         <td>{new Date(b.created_at).toLocaleDateString('pt-BR')}</td>
                         <td>{b.client_name || '-'}</td>
                         <td>{b.make} {b.model} {b.plate && `(${b.plate})`}</td>
+                        <td style={{ fontWeight: 600, color: b.payment_method ? 'var(--success)' : 'var(--text-muted)' }}>
+                          {b.payment_label || 'Não informado'}
+                        </td>
                         <td><span className={`badge badge-${b.status}`}>{budgetStatusLabels[b.status] || b.status}</span></td>
                         <td style={{ textAlign: 'right' }}>{formatBRL(b.subtotal || 0)}</td>
                         <td style={{ textAlign: 'right', color: b.discount > 0 ? 'var(--danger)' : 'var(--text-muted)' }}>
@@ -760,43 +1224,6 @@ export default function Reports() {
           </div>
 
           <div>
-            {/* Receita por Responsável / Técnico */}
-            <div className="card" style={{ marginBottom: 16 }}>
-              <div className="card-header">
-                <h3>Produção Financeira por Responsável</h3>
-              </div>
-              <div className="table-container">
-                <table>
-                  <thead>
-                    <tr>
-                      <th>Responsável</th>
-                      <th style={{ textAlign: 'center' }}>Total OS</th>
-                      <th style={{ textAlign: 'center' }}>Finalizadas</th>
-                      <th style={{ textAlign: 'right' }}>Faturamento</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {!data.byTechnician?.length ? (
-                      <tr>
-                        <td colSpan="4" style={{ textAlign: 'center', padding: 20, color: 'var(--text-muted)' }}>
-                          Nenhuma OS registrada no período.
-                        </td>
-                      </tr>
-                    ) : (
-                      data.byTechnician.map((t, idx) => (
-                        <tr key={idx}>
-                          <td><strong>{t.name}</strong></td>
-                          <td style={{ textAlign: 'center' }}>{t.total_os}</td>
-                          <td style={{ textAlign: 'center' }}>{t.concluidas}</td>
-                          <td style={{ textAlign: 'right', fontWeight: 700, color: 'var(--success)' }}>{formatBRL(t.revenue)}</td>
-                        </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-
             {/* Receita por Tipo de Direção */}
             <div className="card">
               <div className="card-header">

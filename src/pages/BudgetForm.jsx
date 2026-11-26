@@ -15,10 +15,10 @@ export default function BudgetForm() {
   const [clientId, setClientId] = useState(preClientId || '');
   const [vehicleId, setVehicleId] = useState('');
   const [clientSearch, setClientSearch] = useState('');
-  const [discount, setDiscount] = useState(0);
+  const [discount, setDiscount] = useState('');
   const [notes, setNotes] = useState('');
   const [validUntil, setValidUntil] = useState('');
-  const [items, setItems] = useState([{ description: '', type: 'servico', quantity: 1, unit_price: 0 }]);
+  const [items, setItems] = useState([{ description: '', type: 'servico', quantity: 1, unit_price: '' }]);
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
 
@@ -48,8 +48,8 @@ export default function BudgetForm() {
     loadVehicles(c.id);
   };
 
-  const subtotal = items.reduce((sum, item) => sum + (item.quantity * item.unit_price), 0);
-  const total = subtotal - discount;
+  const subtotal = items.reduce((sum, item) => sum + ((Number(item.quantity) || 0) * (Number(item.unit_price) || 0)), 0);
+  const total = subtotal - (Number(discount) || 0);
 
   const formatCurrency = (v) => new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(v || 0);
 
@@ -71,7 +71,7 @@ export default function BudgetForm() {
         method: 'POST',
         body: JSON.stringify({ client_id: clientId, vehicle_id: vehicleId, items, discount, notes, valid_until: validUntil || null })
       });
-      navigate(`/orcamentos/${result.id}`);
+      navigate(`/orcamentos/${result.id}?promptWhatsapp=1`);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -130,7 +130,18 @@ export default function BudgetForm() {
             <div><span style={{ color: '#64748b' }}>Subtotal: </span><strong>{formatCurrency(subtotal)}</strong></div>
             <div>
               <span style={{ color: '#64748b' }}>Desconto: R$ </span>
-              <input type="number" min="0" step="0.01" value={discount} onChange={e => setDiscount(Number(e.target.value))} style={{ width: 100 }} />
+              <input
+                type="number"
+                min="0"
+                step="0.01"
+                placeholder="0,00"
+                value={discount === 0 || discount === '' ? '' : discount}
+                onChange={e => {
+                  const raw = e.target.value.replace(/^0+(?=\d)/, '');
+                  setDiscount(raw === '' ? '' : Number(raw));
+                }}
+                style={{ width: 100 }}
+              />
             </div>
             <div><span style={{ color: '#64748b' }}>Total: </span><strong style={{ fontSize: 18, color: 'var(--primary)' }}>{formatCurrency(total)}</strong></div>
           </div>
