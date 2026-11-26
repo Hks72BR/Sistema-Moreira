@@ -1,4 +1,4 @@
-const CACHE_NAME = 'moreira-v9';
+const CACHE_NAME = 'moreira-v10';
 const STATIC_ASSETS = [
   '/',
   '/index.html',

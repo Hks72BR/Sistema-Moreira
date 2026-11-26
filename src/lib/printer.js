@@ -693,19 +693,19 @@ export function buildBudgetWhatsappMessage(budget = {}) {
   const moreCount = items.length > 8 ? `\n• ...e mais ${items.length - 8} item(ns) no PDF` : '';
 
   return [
-    `Olá, *${clientName}*! 👋`,
+    `Olá, *${clientName}*!`,
     '',
     `Segue em anexo o arquivo PDF com o seu *Orçamento ${budget.code || ''}* detalhado.`,
     '',
-    `📄 *Resumo do que contém no arquivo:*`,
-    vehicleDesc ? `🚗 *Veículo:* ${vehicleDesc}${plateDesc}` : '',
+    `*RESUMO DO QUE CONTÉM NO ARQUIVO:*`,
+    vehicleDesc ? `• *Veículo:* ${vehicleDesc}${plateDesc}` : '',
     itemsLines ? `${itemsLines}${moreCount}` : '',
-    budget.discount > 0 ? `🏷️ *Desconto:* -${formatBRL(budget.discount)}` : '',
-    `💰 *Valor Total:* *${formatBRL(budget.total || 0)}*`,
-    budget.payment_label ? `💳 *Forma de Pagamento:* ${budget.payment_label}` : '',
-    `🛡️ *Garantia:* 6 meses em serviços e peças`,
+    budget.discount > 0 ? `• *Desconto:* -${formatBRL(budget.discount)}` : '',
+    `• *Valor Total:* *${formatBRL(budget.total || 0)}*`,
+    budget.payment_label ? `• *Forma de Pagamento:* ${budget.payment_label}` : '',
+    `✅ *Garantia:* 6 meses em serviços e peças`,
     '',
-    `Agradecemos pela preferência e por confiar na *MOREIRA DIREÇÃO E SUSPENSÃO*! 🤝🔧`,
+    `Agradecemos pela preferência e por confiar na *MOREIRA DIREÇÃO E SUSPENSÃO*!`,
   ]
     .filter((line, idx, arr) => line !== '' || (idx > 0 && arr[idx - 1] !== ''))
     .join('\n');
@@ -1011,18 +1011,18 @@ export function buildServiceOrderWhatsappMessage(order = {}) {
   }
 
   return [
-    `Olá, *${clientName}*! 👋`,
+    `Olá, *${clientName}*!`,
     '',
     `Segue em anexo o comprovante em PDF da sua *Ordem de Serviço ${order.code || ''}*.`,
     '',
-    `📄 *Resumo do que contém no arquivo:*`,
-    vehicleDesc ? `🚗 *Veículo:* ${vehicleDesc}${plateDesc}` : '',
+    `*RESUMO DO QUE CONTÉM NO ARQUIVO:*`,
+    vehicleDesc ? `• *Veículo:* ${vehicleDesc}${plateDesc}` : '',
     itemsLines ? `${itemsLines}` : '',
-    `💰 *Valor Total:* *${formatBRL(itemsTotal)}*`,
-    order.payment_label ? `💳 *Forma de Pagamento:* ${order.payment_label}` : '',
-    `🛡️ *Garantia:* 6 meses em serviços e peças`,
+    `• *Valor Total:* *${formatBRL(itemsTotal)}*`,
+    order.payment_label ? `• *Forma de Pagamento:* ${order.payment_label}` : '',
+    `✅ *Garantia:* 6 meses em serviços e peças`,
     '',
-    `Agradecemos pela preferência e por confiar na *MOREIRA DIREÇÃO E SUSPENSÃO*! 🤝🔧`,
+    `Agradecemos pela preferência e por confiar na *MOREIRA DIREÇÃO E SUSPENSÃO*!`,
   ]
     .filter((line, idx, arr) => line !== '' || (idx > 0 && arr[idx - 1] !== ''))
     .join('\n');

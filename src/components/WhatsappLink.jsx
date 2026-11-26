@@ -8,8 +8,12 @@ export function getWhatsappNumber(phone) {
 export function getWhatsappUrl(phone, message = '') {
   const number = getWhatsappNumber(phone);
   if (!number) return '';
-  const messageParam = message ? `?text=${encodeURIComponent(message)}` : '';
-  return `https://wa.me/${number}${messageParam}`;
+  // Usar api.whatsapp.com/send diretamente evita o bug do redirecionador wa.me que corrompe acentos/emojis em UTF-8 no PC e celular
+  const params = new URLSearchParams({ phone: number });
+  if (message) {
+    params.set('text', message);
+  }
+  return `https://api.whatsapp.com/send?${params.toString()}`;
 }
 
 export default function WhatsappLink({ phone, className = '' }) {
